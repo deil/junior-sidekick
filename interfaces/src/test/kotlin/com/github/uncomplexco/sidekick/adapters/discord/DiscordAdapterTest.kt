@@ -32,6 +32,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -579,7 +580,7 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope()
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator),
+                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
                     coordinator,
                 )
             val sent = mutableListOf<String>()
@@ -652,7 +653,7 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope()
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator),
+                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
                     coordinator,
                 )
             val sent = mutableListOf<String>()

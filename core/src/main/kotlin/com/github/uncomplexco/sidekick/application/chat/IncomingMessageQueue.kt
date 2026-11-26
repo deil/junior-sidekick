@@ -3,10 +3,16 @@ package com.github.uncomplexco.sidekick.application.chat
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
@@ -17,9 +23,8 @@ sealed interface SteeringInput {
     data object StopRequested : SteeringInput
 }
 
-/** Valid only during its batch handler. An empty drain never releases consumer ownership. */
 fun interface SteeringInbox {
-    fun drain(): SteeringInput
+    suspend fun drain(): SteeringInput
 
     fun stopRequested(): Boolean = false
 }
@@ -28,18 +33,22 @@ fun interface SteeringInbox {
 class IncomingMessageQueue
 internal constructor(
     private val scope: SidekickCoroutineScope,
+    private val messages: IncomingMessagesRepository,
     private val handleBatch: suspend (IncomingBatch, ChatPlatformAdapter, SteeringInbox) -> Unit,
 ) {
     @Autowired
     constructor(
         scope: SidekickCoroutineScope,
         turnCoordinator: TurnCoordinator,
+        messages: IncomingMessagesRepository,
     ) : this(
         scope,
+        messages,
         { batch, chat, inbox -> turnCoordinator.run(TurnTrigger.Incoming(batch, chat), inbox) },
     )
 
-    private val queue = mutableMapOf<BatchKey, Entry>()
+    private val activeConsumers = mutableMapOf<BatchKey, ConsumerState>()
+    private val mutex = Mutex()
 
     suspend fun enqueue(
         conversationId: ChatConversationId,
@@ -55,10 +64,10 @@ internal constructor(
 
         val key = batchKeyFor(conversationId, message)
 
-        synchronized(queue) {
+        mutex.withLock {
             if (
-                queue.any { (owned, entry) ->
-                    entry.stopRequested &&
+                activeConsumers.any { (owned, consumer) ->
+                    consumer.stopRequested &&
                         owned.matches(
                             key.conversationId.channelId,
                             key.conversationId.platform,
@@ -67,19 +76,18 @@ internal constructor(
                 }
             )
                 return
-            if (queue.containsKey(key)) {
-                queue[key]!!.pending.add(message)
-            } else {
-                val entry = Entry(chat, message)
-                queue[key] = entry
-                startQueueConsumer(key, entry)
+            messages.append(key, message)
+            if (!activeConsumers.containsKey(key)) {
+                val consumer = ConsumerState(chat)
+                activeConsumers[key] = consumer
+                startQueueConsumer(key, consumer)
             }
         }
     }
 
-    fun requestStop(conversationId: ChatConversationId) {
-        synchronized(queue) {
-            queue
+    suspend fun requestStop(conversationId: ChatConversationId) {
+        mutex.withLock {
+            activeConsumers
                 .filterKeys {
                     it.matches(
                         conversationId.channelId,
@@ -87,54 +95,51 @@ internal constructor(
                         conversationId.threadId,
                     )
                 }
-                .forEach { (key, entry) ->
-                    entry.stopRequested = true
-                    entry.pending.clear()
+                .forEach { (key, consumer) ->
+                    consumer.stopRequested = true
+                    messages.drain(key)
                     log.info("{} stop requested", key.conversationId.logLabel())
                 }
         }
     }
 
-    // Application failures must not strand the messages waiting behind the failed turn.
     @Suppress("TooGenericExceptionCaught")
-    private fun startQueueConsumer(key: BatchKey, entry: Entry) {
+    private fun startQueueConsumer(key: BatchKey, consumer: ConsumerState) {
         log.info("{} acquired queue consumer", key.conversationId.logLabel())
-        scope
-            .launch(Dispatchers.Default) {
+        scope.launch(Dispatchers.Default) {
+            try {
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val messages =
-                        synchronized(queue) {
-                            if (entry.pending.isEmpty()) {
-                                queue.remove(key)
-                                log.info(
-                                    "{} released queue consumer",
-                                    key.conversationId.logLabel(),
-                                )
-                                return@launch
-                            }
-                            takePending(entry)
+                    val batch = mutex.withLock {
+                        val pending = messages.drain(key)
+                        if (pending.isEmpty()) {
+                            activeConsumers.remove(key)
+                            log.info(
+                                "{} released queue consumer",
+                                key.conversationId.logLabel(),
+                            )
+                            return@launch
                         }
-                    var active = true
+                        pending
+                    }
+                    val active = AtomicBoolean(true)
                     val inbox =
                         object : SteeringInbox {
-                            override fun stopRequested(): Boolean =
-                                synchronized(queue) {
-                                    check(active) { "Steering inbox is no longer active" }
-                                    entry.stopRequested
-                                }
+                            override fun stopRequested(): Boolean {
+                                check(active.get()) { "Steering inbox is no longer active" }
+                                return consumer.stopRequested
+                            }
 
-                            override fun drain(): SteeringInput =
-                                synchronized(queue) {
-                                    check(active) { "Steering inbox is no longer active" }
-                                    if (entry.stopRequested) SteeringInput.StopRequested
-                                    else SteeringInput.Messages(takePending(entry))
-                                }
+                            override suspend fun drain(): SteeringInput = mutex.withLock {
+                                check(active.get()) { "Steering inbox is no longer active" }
+                                if (consumer.stopRequested) SteeringInput.StopRequested
+                                else SteeringInput.Messages(messages.drain(key))
+                            }
                         }
 
                     try {
                         currentCoroutineContext().ensureActive()
-                        handleBatch(IncomingBatch(key.conversationId, messages), entry.chat, inbox)
+                        handleBatch(IncomingBatch(key.conversationId, batch), consumer.chat, inbox)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -144,21 +149,20 @@ internal constructor(
                             error,
                         )
                     } finally {
-                        synchronized(queue) { active = false }
+                        active.set(false)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        if (activeConsumers.remove(key, consumer)) {
+                            log.info("{} queue consumer stopped", key.conversationId.logLabel())
+                        }
                     }
                 }
             }
-            .invokeOnCompletion {
-                synchronized(queue) {
-                    if (queue.remove(key, entry)) {
-                        log.info("{} queue consumer stopped", key.conversationId.logLabel())
-                    }
-                }
-            }
+        }
     }
-
-    private fun takePending(entry: Entry): List<IncomingMessage> =
-        entry.pending.toList().also { entry.pending.clear() }
 
     private fun BatchKey.matches(
         channelId: String,
@@ -169,9 +173,8 @@ internal constructor(
             conversationId.channelId == channelId &&
             this.threadId == threadId
 
-    private class Entry(val chat: ChatPlatformAdapter, message: IncomingMessage) {
-        val pending = mutableListOf(message)
-        var stopRequested = false
+    private class ConsumerState(val chat: ChatPlatformAdapter) {
+        @Volatile var stopRequested = false
     }
 
     companion object {
@@ -192,7 +195,7 @@ internal fun batchKeyFor(
         BatchKey.Single(conversationId, message.id)
     }
 
-internal sealed interface BatchKey {
+sealed interface BatchKey {
     val conversationId: ChatConversationId
     val threadId: String
 

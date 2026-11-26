@@ -40,7 +40,9 @@ internal fun slackStopHandler(
     val ack = ctx.ack()
     val event = payload.event
     if (eventDeduper.put(event.channel, event.eventTs)) {
-        incomingMessages.requestStop(ChatConversationId(event.channel, event.threadTs))
+        runBlocking {
+            incomingMessages.requestStop(ChatConversationId(event.channel, event.threadTs))
+        }
     }
     ack
 }

@@ -1,7 +1,9 @@
 package com.github.uncomplexco.sidekick.application.chat
 
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class IncomingChatFile(
     val id: String,
     val name: String,
@@ -13,6 +15,7 @@ data class IncomingChatFile(
     val summary: String? = null,
 )
 
+@Serializable
 data class IncomingMessage(
     val id: String,
     val createdAtMs: Long,

@@ -24,6 +24,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -249,7 +250,8 @@ class SlackActivityTest {
                 usersService(),
                 projectsService(config),
             )
-        private val queue = IncomingMessageQueue(scope, coordinator)
+        private val queue =
+            IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
         private val incoming = ReceiveChatMessageUsecase(queue, coordinator)
         private val stopHandler = slackStopHandler(queue, HandledEventsDeduper())
         private val fileIngestor =

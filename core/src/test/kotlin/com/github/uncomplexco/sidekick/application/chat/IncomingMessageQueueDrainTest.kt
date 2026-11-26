@@ -2,6 +2,7 @@ package com.github.uncomplexco.sidekick.application.chat
 
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
@@ -372,10 +373,10 @@ class IncomingMessageQueueDrainTest {
                     val finish = CompletableDeferred<Unit>()
                     val chat = mock(ChatPlatformAdapter::class.java)
                     val queue =
-                        IncomingMessageQueue(SidekickCoroutineScope(CoroutineScope(job))) {
-                            batch,
-                            _,
-                            _ ->
+                        IncomingMessageQueue(
+                            SidekickCoroutineScope(CoroutineScope(job)),
+                            InMemoryIncomingMessagesRepository(),
+                        ) { batch, _, _ ->
                             started.trySend(batch.messages.map { it.id }).getOrThrow()
                             withContext(NonCancellable) { finish.await() }
                         }
@@ -466,8 +467,10 @@ class IncomingMessageQueueDrainTest {
         val overlaps = AtomicInteger()
         private val chat = mock(ChatPlatformAdapter::class.java)
         private val queue =
-            IncomingMessageQueue(SidekickCoroutineScope(CoroutineScope(job))) { batch, chat, inbox
-                ->
+            IncomingMessageQueue(
+                SidekickCoroutineScope(CoroutineScope(job)),
+                InMemoryIncomingMessagesRepository(),
+            ) { batch, chat, inbox ->
                 val key = batch.conversationId.threadId ?: batch.messages.single().id
                 val count = active.computeIfAbsent(key) { AtomicInteger() }
                 if (count.incrementAndGet() != 1) overlaps.incrementAndGet()
@@ -501,7 +504,7 @@ class IncomingMessageQueueDrainTest {
 
         suspend fun next(): Invocation = started.receive()
 
-        fun requestStop(key: String = "key") {
+        suspend fun requestStop(key: String = "key") {
             queue.requestStop(ChatConversationId("C123", key))
         }
     }
@@ -517,7 +520,7 @@ class IncomingMessageQueueDrainTest {
     }
 
     companion object {
-        private fun SteeringInbox.drainIds(): List<String> =
+        private suspend fun SteeringInbox.drainIds(): List<String> =
             (drain() as SteeringInput.Messages).messages.map { it.id }
     }
 }
