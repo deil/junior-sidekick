@@ -38,8 +38,7 @@ internal suspend fun loadThreadHistory(
         if (text.isBlank() && files.isEmpty()) return@mapNotNull null
 
         val botMessage =
-            (it.user != null && it.user == ctx.botUserId) ||
-                (it.botId != null && it.botId == botId)
+            (it.user != null && it.user == ctx.botUserId) || (it.botId != null && it.botId == botId)
         val author =
             when {
                 botMessage -> null

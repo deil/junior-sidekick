@@ -34,15 +34,8 @@ class UsersService(
                             chatDetailsUpdatedAt = clock.instant(),
                         ),
                     )
-
-                    log.info(
-                        "Updated chat metadata and recorded interaction for user chatId={}",
-                        chatId,
-                    )
                 } else {
                     users.updateLastSeenByChatId(chatId, now)
-
-                    log.info("Recorded chat interaction for user chatId={}", chatId)
                 }
                 continue
             }

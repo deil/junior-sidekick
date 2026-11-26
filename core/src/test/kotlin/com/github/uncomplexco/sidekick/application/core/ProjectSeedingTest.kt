@@ -1,6 +1,5 @@
 package com.github.uncomplexco.sidekick.application.core
 
-
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
