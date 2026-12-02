@@ -32,7 +32,9 @@ import kotlinx.serialization.json.JsonObject
 data class RunId(
     val conversationId: ConversationId?,
     val runId: String,
-)
+) {
+    fun sessionId(agentId: String): String = "${conversationId?.lockKey()}-$agentId"
+}
 
 class KoogAgent(
     @PublishedApi internal val koogConfig: KoogConfig,
@@ -175,7 +177,7 @@ class KoogAgent(
                         }
 
                     runLog.started(model.model)
-                    val output = koog.run(input(), "${runId.conversationId?.lockKey()}-$agentId")
+                    val output = koog.run(input(), sessionId = runId.sessionId(agentId))
                     AgentRunResult.Completed(output, usage)
                 }
             runLog.completed(usage)

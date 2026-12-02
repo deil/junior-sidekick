@@ -11,14 +11,19 @@ import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.chat.SubagentProgress
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
+import com.github.uncomplexco.sidekick.application.core.Task
+import com.github.uncomplexco.sidekick.application.core.TaskRecorder
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import org.slf4j.LoggerFactory
 
 interface SubagentRunner {
     suspend fun run(
@@ -34,6 +39,7 @@ interface SubagentRunner {
 
 class TaskTool(
     private val runner: SubagentRunner,
+    private val taskRecorder: TaskRecorder,
     private val ctx: TurnContext,
     private val activityReporter: TurnLifecycle,
     availableSubagents: List<Subagent>,
@@ -41,9 +47,9 @@ class TaskTool(
     private val bindTools: suspend (TurnContext) -> ToolRegistry,
     private val subagentOutput: TurnLifecycle? = activityReporter,
 ) :
-    Tool<TaskTool.Args, String>(
+    Tool<TaskTool.Args, TaskTool.Result>(
         argsType = typeToken<Args>(),
-        resultType = typeToken<String>(),
+        resultType = typeToken<Result>(),
         name = TOOL_TASK,
         description = taskDescription(availableSubagents),
     ) {
@@ -60,7 +66,12 @@ class TaskTool(
         val subagentType: String = "general",
     )
 
-    override suspend fun execute(args: Args): String {
+    @Serializable data class Result(@SerialName("task_id") val taskId: String, val output: String)
+
+    @Serializable
+    private data class Failure(@SerialName("task_id") val taskId: String, val error: String)
+
+    override suspend fun execute(args: Args): Result {
         val description = args.description.trim()
         val subagentType = args.subagentType.trim()
 
@@ -69,20 +80,44 @@ class TaskTool(
         validateTaskArgument(subagentType, "subagent_type", null)
         validate(subagentType in availableSubagentTypes) { "Unknown subagent_type: $subagentType" }
 
-        activityReporter.progress("$subagentType task - $description")
         val agentId = "subagent-${UUID.randomUUID()}"
-        val progress = SubagentProgress(agentId, description, subagentType, SubagentStatus.ACTIVE)
+        val runId = RunId(ctx.conversation.conversationId, "task-${UUID.randomUUID()}")
+        val task =
+            taskRecorder.record(
+                uid = runId.runId,
+                sessionUid = runId.sessionId(agentId),
+                projectId = null,
+                description = description,
+                subagentType = subagentType,
+                prompt = args.prompt,
+                startedAt = Instant.now(),
+            )
+        log.info("Recorded task {} in session {}", task.uid, task.sessionId)
+
+        return try {
+            Result(task.uid, runSubagent(task, agentId, runId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.error("Task {} failed", task.uid, e)
+            fail(Json.encodeToString(Failure(task.uid, e.message ?: "Subagent failed")))
+        }
+    }
+
+    private suspend fun runSubagent(task: Task, agentId: String, runId: RunId): String {
+        activityReporter.progress("${task.subagentType} task - ${task.description}")
+        val progress =
+            SubagentProgress(agentId, task.description, task.subagentType, SubagentStatus.ACTIVE)
 
         try {
             subagentOutput?.reportSubagent(progress)
-            val child = ctx.copy(turnId = "task-${UUID.randomUUID()}")
-            val runId = RunId(ctx.conversation.conversationId, child.turnId)
+            val child = ctx.copy(turnId = task.uid)
             val result =
                 runner.run(
                     agentId = agentId,
                     runId = runId,
-                    subagentType = subagentType,
-                    prompt = args.prompt,
+                    subagentType = task.subagentType,
+                    prompt = task.prompt,
                     tools = bindTools(child),
                     conversation = child.conversation,
                 )
@@ -99,7 +134,7 @@ class TaskTool(
             throw e
         } catch (e: Exception) {
             subagentOutput?.reportSubagent(progress.copy(status = SubagentStatus.FAILED))
-            fail(e.message ?: "Subagent failed")
+            throw e
         } finally {
             activityReporter.progress()
         }
@@ -117,6 +152,7 @@ class TaskTool(
     }
 
     companion object {
+        private val log = LoggerFactory.getLogger(TaskTool::class.java)
         const val TOOL_TASK = "Task"
         const val TASK_DESCRIPTION_MAX_CHARS = 80
         const val TASK_PROMPT_MAX_CHARS = 10_000
@@ -125,7 +161,7 @@ class TaskTool(
 
 fun taskDescription(availableSubagents: List<Subagent>): String = buildString {
     appendLine(
-        "Launch a subagent to perform a delegated task in a fresh context, and return its final answer."
+        "Launch a subagent in a fresh context and return the task ID and the subagent's final answer."
     )
     appendLine()
     appendLine("Available agent types and the tools they have access to:")

@@ -2,7 +2,15 @@ package com.github.uncomplexco.sidekick.application.tools.subagents
 
 import ai.koog.agents.core.tools.ToolException
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.MessagePart
+import ai.koog.prompt.message.ResponseMetaInfo
+import ai.koog.serialization.kotlinx.KotlinxSerializer
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.agent.KoogConfig
+import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
+import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
@@ -13,6 +21,8 @@ import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.core.Session
+import com.github.uncomplexco.sidekick.application.core.Task
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.application.turn.ConversationHistory
@@ -22,20 +32,87 @@ import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.testing.CancellingSubagentRunner
 import com.github.uncomplexco.sidekick.testing.FailingSubagentRunner
 import com.github.uncomplexco.sidekick.testing.RecordingSubagentRunner
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.SubagentProgressRecorder
+import com.github.uncomplexco.sidekick.testing.SubagentSessionProbe
+import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import java.nio.file.Path
+import java.util.UUID
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
+import org.mockito.Mockito.mockStatic
 
 class TaskToolTest {
     @TempDir lateinit var tempDir: Path
+    private val persistence by lazy { TaskPersistenceFixture(tempDir) }
+    private val availableSubagents =
+        listOf(Subagent("general", "General-purpose subagent", "Prompt"))
+
+    @Test
+    fun `persisted session uid matches the active Koog runtime session key`() = runBlocking {
+        val config =
+            KoogConfig(
+                "unused",
+                "Test",
+                "",
+                "test",
+                "test",
+                "low",
+                "test",
+                "test",
+                "medium",
+                "test",
+                "test",
+                "high",
+                "image",
+                10,
+            )
+        val runner =
+            KoogSubagentRunner(config, { SubagentCatalog(availableSubagents) }, StubSkillsCatalog())
+        var runtimeSessionId: String? = null
+        lateinit var committedDuringRun: Pair<Task, Session>
+        val probe = SubagentSessionProbe { sessionId ->
+            runtimeSessionId = sessionId
+            committedDuringRun = persistence.committedTasks().single()
+        }
+        val task = tool(runner, bindTools = { ToolRegistry { tool(probe) } })
+        val executor =
+            QueuedPromptExecutor(
+                Message.Assistant(
+                    parts = listOf(MessagePart.Tool.Call("call-1", probe.name, "{}")),
+                    metaInfo = ResponseMetaInfo.Empty,
+                ),
+                Message.Assistant("Done", ResponseMetaInfo.Empty),
+            )
+
+        val result =
+            mockStatic(
+                    Class.forName("com.github.uncomplexco.sidekick.application.agent.OpenRouterKt")
+                )
+                .use { model ->
+                    model
+                        .`when`<PromptExecutor> { config.openRouterExecutor() }
+                        .thenReturn(executor)
+                    task.execute(TaskTool.Args("Inspect the repo", "Check the current session"))
+                }
+
+        val (record, session) = committedDuringRun
+        assertEquals(TaskTool.Result(record.uid, "Done"), result)
+        assertEquals(session.uid, runtimeSessionId)
+        assertNotEquals(record.uid, session.uid)
+        assertEquals(listOf(committedDuringRun), persistence.committedTasks())
+    }
 
     @Test
     fun `task is active while the subagent runs and completed when it returns`() = runBlocking {
@@ -52,7 +129,7 @@ class TaskToolTest {
 
         val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
 
-        assertEquals("done", result)
+        assertEquals("done", result.output)
         assertEquals(SubagentStatus.ACTIVE, statusDuringRun)
         assertEquals(
             listOf(SubagentStatus.ACTIVE, SubagentStatus.COMPLETED),
@@ -110,6 +187,8 @@ class TaskToolTest {
             runBlocking { task.execute(TaskTool.Args(" ", "Inspect the repo")) }
         }
 
+        assertEquals(0, persistence.committedSessionCount())
+        assertEquals(emptyList(), persistence.committedTasks())
         assertEquals(emptyList(), output.events)
         assertEquals(emptyList(), runner.prompts)
     }
@@ -137,7 +216,7 @@ class TaskToolTest {
 
         assertEquals(listOf("Inspect the repo"), runner.prompts)
         assertEquals(listOf("general"), runner.subagentTypes)
-        assertEquals("x".repeat(50_010), result)
+        assertEquals("x".repeat(50_010), result.output)
         assertEquals(listOf("general task - Find owners", null), chat.continuedWith)
     }
 
@@ -180,9 +259,50 @@ class TaskToolTest {
                 runBlocking { tool.execute(TaskTool.Args("Find", "Inspect", "general")) }
             }
 
-        assertEquals("boom", error.message)
+        val (record, _) = persistence.committedTasks().single()
+        assertEquals(
+            buildJsonObject {
+                put("task_id", record.uid)
+                put("error", "boom")
+            },
+            Json.parseToJsonElement(error.message),
+        )
         assertEquals(listOf("general task - Find", null), chat.continuedWith)
     }
+
+    @Test
+    fun `task and session are committed before execution and the tool returns the stored uid`() =
+        runBlocking {
+            lateinit var committedDuringRun: List<Pair<Task, Session>>
+            val runner =
+                RecordingSubagentRunner("Done \"as requested\"") {
+                    committedDuringRun = persistence.committedTasks()
+                }
+            val task = tool(runner)
+
+            val result =
+                task.execute(TaskTool.Args(" Find owners ", " Inspect the repo\n", " general "))
+            val output = task.encodeResultToString(result, KotlinxSerializer())
+
+            val (record, session) = committedDuringRun.single()
+            assertEquals(listOf(record to session), persistence.committedTasks())
+            assertEquals(1, persistence.committedSessionCount())
+            assertEquals(runner.runIds.single().runId, record.uid)
+            assertEquals("task-${UUID.fromString(record.uid.removePrefix("task-"))}", record.uid)
+            assertEquals(
+                buildJsonObject {
+                    put("task_id", record.uid)
+                    put("output", "Done \"as requested\"")
+                },
+                Json.parseToJsonElement(output),
+            )
+            assertEquals("Find owners", record.description)
+            assertEquals("general", record.subagentType)
+            assertEquals(" Inspect the repo\n", record.prompt)
+            assertEquals(session.startedAt, record.startedAt)
+            assertNull(record.parentSessionId)
+            assertNull(session.projectId)
+        }
 
     @Test
     fun `each task gets a fresh agent and run in the parent conversation`() = runBlocking {
@@ -230,7 +350,7 @@ class TaskToolTest {
 
         val result = task.execute(TaskTool.Args("Find", "Inspect"))
 
-        assertEquals("ok", result)
+        assertEquals("ok", result.output)
         assertEquals(listOf(usage), reported)
     }
 
@@ -240,12 +360,10 @@ class TaskToolTest {
         val reported = mutableListOf<AgentUsageStats>()
         val task = tool(FailingSubagentRunner(usage = usage), onUsage = reported::add)
 
-        val error =
-            assertThrows<ToolException.ValidationFailure> {
-                runBlocking { task.execute(TaskTool.Args("Find", "Inspect")) }
-            }
+        assertThrows<ToolException.ValidationFailure> {
+            runBlocking { task.execute(TaskTool.Args("Find", "Inspect")) }
+        }
 
-        assertEquals("boom", error.message)
         assertEquals(listOf(usage), reported)
     }
 
@@ -275,9 +393,10 @@ class TaskToolTest {
     ): TaskTool =
         TaskTool(
             runner = runner,
+            taskRecorder = persistence.taskRecorder,
             ctx = turnContext(tempDir),
             activityReporter = chat.lifecycle,
-            availableSubagents = listOf(Subagent("general", "General-purpose subagent", "Prompt")),
+            availableSubagents = availableSubagents,
             onSubagentCompleted = onUsage,
             bindTools = bindTools,
             subagentOutput = subagentOutput,

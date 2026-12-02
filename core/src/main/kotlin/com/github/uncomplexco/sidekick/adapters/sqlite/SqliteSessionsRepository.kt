@@ -1,0 +1,25 @@
+package com.github.uncomplexco.sidekick.adapters.sqlite
+
+import com.github.uncomplexco.sidekick.application.core.Session
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
+import java.time.Instant
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.stereotype.Repository
+
+@Repository
+class SqliteSessionsRepository(private val sidekickJdbcClient: JdbcClient) : SessionsRepository {
+    override fun insert(uid: String, projectId: Long?, startedAt: Instant): Session {
+        val id =
+            sidekickJdbcClient
+                .sql(
+                    "INSERT INTO sessions (uid, project_id, started_at) VALUES (?, ?, ?) RETURNING id"
+                )
+                .param(uid)
+                .param(projectId)
+                .param(startedAt.toString())
+                .query(Long::class.java)
+                .single()
+
+        return Session(id, uid, projectId, startedAt)
+    }
+}

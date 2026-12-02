@@ -14,6 +14,9 @@ Sidekick exposes a Koog `Task` tool that runs an isolated subagent and returns t
 - `prompt` - full instruction passed as the subagent's only user message.
 - `subagent_type` - subagent name, defaulting to `general`.
 
+`Task` returns a JSON object with `task_id` and `output`. A failure after recording returns
+`task_id` and `error` as a tool error. Validation failures have no task ID, and cancellation propagates.
+
 While the tool runs, Sidekick reports status as `<subagent_type> task - <description>`, then restores generic thinking status when the call completes.
 
 In Slack, top-level tasks also appear in the turn's progress message with their
@@ -116,12 +119,13 @@ to their caller without independently communicating with the requester.
 
 Each Task has its own execution context and tool instances, using the parent's virtual paths
 and current attachment context.
-Task generates a fresh agent ID and run ID for each invocation and executes through
-`KoogAgent.run()`. The run ID is also the child execution context's `turnId`.
-The conversation ID is inherited; OpenRouter session grouping keeps
-the shared runtime's conversation-prefixed session ID. Run IDs are reserved for
-persistence/checkpoints. Completed and failed runs both contribute reported usage to the parent;
-cancellation propagates.
+After validation, `Task` records a fresh session and task together before executing through
+`KoogAgent.run()`. The task UID is also the application run ID and the child execution
+context's `turnId`. The recorded session UID is the Koog runtime session key, formed
+from the inherited conversation's lock key and the distinct agent ID. Sessions
+recorded before the key was stored have `legacy-session:<id>` UIDs with no runtime
+correlation. OpenRouter groups requests by the conversation lock key. Completed
+and failed runs both contribute reported usage to the parent; cancellation propagates.
 MCP connections remain owned by the parent turn; delegates bind fresh wrappers from those
 execution-local sources. Tools and live connections are never global singletons.
 

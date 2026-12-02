@@ -107,7 +107,7 @@ class DefaultAgentToolCatalogTest {
 
         val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
 
-        assertEquals("Task completed", result)
+        assertEquals("Task completed", result.output)
         assertTrue(chat.recorder.events.isEmpty())
     }
 
@@ -122,7 +122,7 @@ class DefaultAgentToolCatalogTest {
 
         val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
 
-        assertEquals("Task completed", result)
+        assertEquals("Task completed", result.output)
         assertTrue(chat.recorder.events.isEmpty())
     }
 
@@ -348,7 +348,7 @@ class DefaultAgentToolCatalogTest {
 
         assertEquals(
             "Task completed",
-            task.execute(TaskTool.Args("Inspect repository", "Inspect the project")),
+            task.execute(TaskTool.Args("Inspect repository", "Inspect the project")).output,
         )
         task.execute(TaskTool.Args("Inspect again", "Inspect again"))
 
@@ -379,7 +379,10 @@ class DefaultAgentToolCatalogTest {
         val result = childTask.execute(TaskTool.Args("Check tests", "Inspect the tests"))
 
         // Assert
-        assertEquals("Task completed", result)
+        assertEquals("Task completed", result.output)
+        val records = fixture.taskPersistence.committedTasks().map { it.first }
+        assertEquals(fixture.runner.runIds.map { it.runId }, records.map { it.uid })
+        assertEquals(listOf(null, null), records.map { it.parentSessionId })
         val grandchildTools = fixture.runner.registries.last()
         assertEquals(2, fixture.runner.runIds.size)
         assertFalse("Task" in grandchildTools.names())

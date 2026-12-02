@@ -14,6 +14,7 @@ import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatfor
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.conversation.ConversationStateStore
 import com.github.uncomplexco.sidekick.application.core.AutomationService
+import com.github.uncomplexco.sidekick.application.core.TaskRecorder
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.stats.WeeklyStatsService
 import com.github.uncomplexco.sidekick.application.tools.automations.AutomationTools
@@ -70,6 +71,7 @@ class DefaultAgentToolCatalog(
     subagents: SubagentCatalogProvider,
     sidekickToolProviders: List<SidekickToolProvider>,
     projects: ProjectsRepository,
+    taskRecorder: TaskRecorder,
 ) : AgentToolCatalog {
     private val registrations: List<ToolRegistration<ToolExecutionContext>> =
         listOf<ToolRegistration<ToolExecutionContext>>(
@@ -138,6 +140,7 @@ class DefaultAgentToolCatalog(
                 listOf(
                     TaskTool(
                         subagentRunner,
+                        taskRecorder,
                         execution.turn,
                         execution.chat.lifecycle,
                         subagents.catalog().subagents,

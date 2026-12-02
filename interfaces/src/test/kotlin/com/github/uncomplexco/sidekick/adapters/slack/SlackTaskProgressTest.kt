@@ -13,6 +13,7 @@ import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.application.turn.ConversationHistory
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.testing.CompletingSubagentRunner
+import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,6 +39,7 @@ class SlackTaskProgressTest {
             val task =
                 TaskTool(
                     runner = CompletingSubagentRunner("Alice owns this service"),
+                    taskRecorder = TaskPersistenceFixture(dir).taskRecorder,
                     ctx = turnContext(),
                     activityReporter = output,
                     availableSubagents =
@@ -50,7 +52,7 @@ class SlackTaskProgressTest {
 
             val result = task.execute(TaskTool.Args("Find owners", "Find the service owner"))
 
-            assertEquals("Alice owns this service", result)
+            assertEquals("Alice owns this service", result.output)
             assertEquals(
                 listOf("Fix the bug\n\n∗ Implement\n\n_todos as of 12:34:56_"),
                 api.replies.map { it.text },

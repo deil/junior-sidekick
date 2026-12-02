@@ -1,6 +1,9 @@
 package com.github.uncomplexco.sidekick.testing
 
+import ai.koog.agents.core.agent.context.AIAgentContext
+import ai.koog.agents.core.agent.tools.AgentContextAwareTool
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.serialization.typeToken
 import com.github.uncomplexco.sidekick.application.agent.AgentRunResult
 import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
@@ -11,7 +14,23 @@ import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.tools.subagents.SubagentRunner
 import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+
+class SubagentSessionProbe(private val observe: (String) -> Unit) :
+    AgentContextAwareTool<SubagentSessionProbe.Args, String>(
+        typeToken<Args>(),
+        typeToken<String>(),
+        "observe_session",
+        "Observe the running session",
+    ) {
+    @Serializable class Args
+
+    override suspend fun execute(args: Args, context: AIAgentContext): String {
+        observe(context.runId)
+        return "Observed"
+    }
+}
 
 class RecordingSubagentRunner(
     private val result: String,

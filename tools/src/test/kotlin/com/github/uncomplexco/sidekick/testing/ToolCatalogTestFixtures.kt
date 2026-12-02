@@ -67,6 +67,7 @@ class ToolCatalogFixture(
 ) {
     val runner = CatalogSubagentRunner()
     val config = AgentConfig("Test", root.resolve("state").toString(), root.toString())
+    val taskPersistence = TaskPersistenceFixture(config)
     private val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
     val catalog =
         DefaultAgentToolCatalog(
@@ -91,6 +92,7 @@ class ToolCatalogFixture(
             { SubagentCatalog(listOf(Subagent("general", "General-purpose subagent", "Prompt"))) },
             providers,
             NoOpProjectsRepository(),
+            taskPersistence.taskRecorder,
         )
 
     fun execution(
