@@ -54,8 +54,8 @@ class Projects(
         }
     }
 
-    fun exists(channelId: String): Boolean =
-        projects.findByUid(sanitizePathSegment(channelId)) != null
+    fun findByChannelId(channelId: String): Project? =
+        projects.findByUid(sanitizePathSegment(channelId))
 
     fun getByUid(uid: String): Project =
         requireNotNull(projects.findByUid(uid)) { "Project not found: $uid" }

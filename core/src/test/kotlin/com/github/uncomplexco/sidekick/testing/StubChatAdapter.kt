@@ -31,6 +31,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.ports.UsersRepository
 import java.time.Clock
 import org.mockito.Mockito.mock
@@ -38,10 +39,12 @@ import org.mockito.Mockito.mock
 class StubChatAdapter(
     private val profiles: Map<String, ChatUserDetails> = emptyMap(),
     private val channels: Map<String, ChatChannelDetails> = emptyMap(),
+    private val history: List<ChatMessage> = emptyList(),
 ) : ChatPlatformAdapter {
     val requestedUsers = mutableListOf<String>()
     val replies = mutableListOf<String>()
     val requestedProjects = mutableListOf<String>()
+    val historyRequests = mutableListOf<ConversationId>()
     override val botUsername = "UBOT"
     private val output =
         object : TurnLifecycle, ResponseDelivery {
@@ -68,8 +71,10 @@ class StubChatAdapter(
     override val lifecycle: TurnLifecycle = output
     override val delivery: ResponseDelivery = output
 
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        emptyList()
+    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> {
+        historyRequests += conversationId
+        return history
+    }
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
@@ -120,5 +125,6 @@ fun userInteractionCoordinator(
         StubSkillsCatalog(),
         UsersService(users, clock),
         Projects(projects, config, ChatPlatform.SLACK),
+        mock(SessionsRepository::class.java),
     )
 }

@@ -32,6 +32,7 @@ import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScop
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
@@ -59,6 +60,8 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
+    private val sessionsRepository = mock(SessionsRepository::class.java)
+
     private fun testQueue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
         IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
 
@@ -113,6 +116,7 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
+                    sessionsRepository,
                 )
             val chat = chat(replies, lifecycle, ingestedFiles = ingested)
 
@@ -151,6 +155,7 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
+                    sessionsRepository,
                 )
             val chat = chat(replies, mutableListOf())
             coordinator.runIncoming(ChatConversationId("C123", "thread"), incoming(1), chat)
@@ -204,6 +209,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
 
                 coordinator.run(
@@ -250,6 +256,7 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
+                            sessionsRepository,
                         )
                     val execution = async {
                         coordinator.runIncoming(
@@ -306,6 +313,7 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
+                    sessionsRepository,
                 )
 
             // Act
@@ -339,6 +347,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
                 val inbox =
                     object : SteeringInbox {
@@ -419,6 +428,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(reviewSkills()),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
                 val chat =
                     chat(
@@ -481,6 +491,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
 
                 // Act
@@ -536,6 +547,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
 
                 // Act
@@ -682,6 +694,7 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
+                    sessionsRepository,
                 )
             val messages =
                 (1..2).map { index ->
@@ -739,6 +752,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
                 val messages =
                     (1..2).map { index ->
@@ -809,6 +823,7 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
+                    sessionsRepository,
                 )
             val mention = incoming(if (unsubscribeLast) 1 else 2)
             val unsubscribe =
@@ -886,6 +901,7 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
+                        sessionsRepository,
                     )
 
                 // Act
@@ -945,6 +961,7 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
+                            sessionsRepository,
                         )
                     SidekickCoroutineScope().use { scope ->
                         val queue = testQueue(scope, coordinator)
@@ -1008,6 +1025,7 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
+                            sessionsRepository,
                         )
                     val chat =
                         chat(
@@ -1088,6 +1106,7 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
+                sessionRecords = sessionsRepository,
             )
         val automation = testAutomation()
         val first = ConversationId("C123", "scheduled_32_first")
@@ -1148,6 +1167,7 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
+                sessionRecords = sessionsRepository,
             )
         val chat = chat(replies, lifecycle, statusLines)
         val message =
@@ -1211,6 +1231,7 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
+                sessionRecords = sessionsRepository,
             )
         val chat =
             object : ChatPlatformAdapter {
@@ -1299,6 +1320,7 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
+                sessionRecords = sessionsRepository,
             )
         val message =
             IncomingMessage(
@@ -1337,6 +1359,7 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
+                sessionRecords = sessionsRepository,
             )
         val message =
             IncomingMessage(

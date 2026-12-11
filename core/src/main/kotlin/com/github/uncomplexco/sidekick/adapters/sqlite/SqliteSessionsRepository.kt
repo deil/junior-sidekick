@@ -22,4 +22,18 @@ class SqliteSessionsRepository(private val sidekickJdbcClient: JdbcClient) : Ses
 
         return Session(id, uid, projectId, startedAt)
     }
+
+    override fun insertIfAbsent(uid: String, projectId: Long?, startedAt: Instant): Boolean =
+        sidekickJdbcClient
+            .sql(
+                """
+                INSERT INTO sessions (uid, project_id, started_at) VALUES (?, ?, ?)
+                ON CONFLICT (uid) DO NOTHING
+                """
+                    .trimIndent()
+            )
+            .param(uid)
+            .param(projectId)
+            .param(startedAt.toString())
+            .update() == 1
 }

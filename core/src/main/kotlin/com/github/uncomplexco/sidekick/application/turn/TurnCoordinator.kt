@@ -27,6 +27,7 @@ import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.utils.Loggers
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import java.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -42,6 +43,7 @@ class TurnCoordinator(
     private val skills: SkillsCatalog,
     private val users: UsersService,
     private val projects: Projects,
+    private val sessionRecords: SessionsRepository,
 ) {
     suspend fun run(trigger: TurnTrigger, inbox: SteeringInbox? = null) {
         try {
@@ -73,8 +75,12 @@ class TurnCoordinator(
                 }
 
                 is TurnAdmissionDecision.Admitted -> {
-                    val channelId = decision.conversationId.channelId
-                    if (!sessions.exists(decision.conversationId) || !projects.exists(channelId)) {
+                    val conversationId = decision.conversationId
+                    val channelId = conversationId.channelId
+                    val project =
+                        if (sessions.exists(conversationId)) projects.findByChannelId(channelId)
+                        else null
+                    if (project == null) {
                         val details = chat.loadChannelDetails(channelId)
                         val projectType =
                             when (details?.visibility) {
@@ -92,6 +98,12 @@ class TurnCoordinator(
                             details?.workspaceId,
                             details?.name,
                         )
+                    }
+
+                    val projectId = (project ?: projects.findByChannelId(channelId))?.id
+                    val sessionUid = conversationId.lockKey()
+                    if (sessionRecords.insertIfAbsent(sessionUid, projectId, Instant.now())) {
+                        log.info("Started chat session {} for project {}", sessionUid, projectId)
                     }
 
                     users.record(batch.messages, chat)
