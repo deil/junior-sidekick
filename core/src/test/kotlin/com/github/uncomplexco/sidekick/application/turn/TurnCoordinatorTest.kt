@@ -32,8 +32,8 @@ import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScop
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
-import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.testAutomation
@@ -60,7 +60,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
-    private val sessionsRepository = mock(SessionsRepository::class.java)
+    private val sessionsRepository = InMemorySessionsRepository()
 
     private fun testQueue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
         IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())

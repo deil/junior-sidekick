@@ -31,7 +31,6 @@ import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
-import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.ports.UsersRepository
 import java.time.Clock
 import org.mockito.Mockito.mock
@@ -96,14 +95,15 @@ fun userInteractionCoordinator(
     config: AgentConfig,
     users: UsersRepository,
     clock: Clock,
-    projects: ProjectsRepository = NoOpProjectsRepository(),
+    projects: ProjectsRepository = InMemoryProjectsRepository(),
     duringExecution: suspend (AgentSteering) -> Unit = {},
 ): TurnCoordinator {
     config.botUsername = "UBOT"
+    val projectService = Projects(projects, config, ChatPlatform.SLACK)
     val sessions =
         SessionManager(
             FilesystemConversationStateStore(config, ChatPlatform.SLACK),
-            virtualPathsFactory(config, ChatPlatform.SLACK),
+            virtualPathsFactory(config, ChatPlatform.SLACK, projectService),
             SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
             ProjectContexts(),
         )
@@ -124,7 +124,7 @@ fun userInteractionCoordinator(
         },
         StubSkillsCatalog(),
         UsersService(users, clock),
-        Projects(projects, config, ChatPlatform.SLACK),
-        mock(SessionsRepository::class.java),
+        projectService,
+        InMemorySessionsRepository(),
     )
 }

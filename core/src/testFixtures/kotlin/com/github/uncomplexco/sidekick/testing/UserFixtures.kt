@@ -25,9 +25,4 @@ class NoOpUsersRepository : UsersRepository {
     override fun linkChatId(email: String, user: User) = Unit
 }
 
-private class KnownChatUsersRepository : UsersRepository by NoOpUsersRepository() {
-    override fun findByChatId(chatId: String): User =
-        User("Test User", "user@example.com", null, Instant.EPOCH, chatId = chatId)
-}
-
-fun usersService(): UsersService = UsersService(KnownChatUsersRepository())
+fun usersService(): UsersService = UsersService(InMemoryUsersRepository())

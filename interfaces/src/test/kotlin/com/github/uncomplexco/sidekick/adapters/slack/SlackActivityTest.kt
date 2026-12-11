@@ -24,8 +24,8 @@ import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
-import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -250,7 +250,7 @@ class SlackActivityTest {
                 StubSkillsCatalog(),
                 usersService(),
                 projectsService(config),
-                mock(SessionsRepository::class.java),
+                InMemorySessionsRepository(),
             )
         private val queue =
             IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())

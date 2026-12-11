@@ -29,13 +29,17 @@ class NoOpProjectsRepository : ProjectsRepository {
     override fun seedIfEmpty(projects: List<Project>): Boolean = false
 }
 
-fun virtualPathsFactory(config: AgentConfig, platform: ChatPlatform): VirtualPathsFactory =
+fun virtualPathsFactory(
+    config: AgentConfig,
+    platform: ChatPlatform,
+    projects: Projects = projectsService(config, platform),
+): VirtualPathsFactory =
     VirtualPathsFactory(
         config,
         platform,
-        Projects(NoOpProjectsRepository(), config, platform),
+        projects,
         WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
     )
 
 fun projectsService(config: AgentConfig, platform: ChatPlatform = ChatPlatform.SLACK): Projects =
-    Projects(NoOpProjectsRepository(), config, platform)
+    Projects(InMemoryProjectsRepository(), config, platform)

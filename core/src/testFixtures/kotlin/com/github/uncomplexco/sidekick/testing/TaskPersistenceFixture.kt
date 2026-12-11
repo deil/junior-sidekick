@@ -19,15 +19,32 @@ class TaskPersistenceFixture(config: AgentConfig) {
     private val configuration = SqliteConfiguration()
     private val source = configuration.sidekickDataSource(config)
     private val jdbc = configuration.sidekickJdbcClient(source)
+    val sessions = SqliteSessionsRepository(jdbc)
     val taskRecorder =
         TaskRecorder(
-            SqliteSessionsRepository(jdbc),
+            sessions,
             SqliteTasksRepository(jdbc),
             SqliteTransactionRunner(configuration.sidekickTransactions(source)),
         )
 
     fun committedSessionCount(): Int =
         jdbc.sql("SELECT COUNT(*) FROM sessions").query(Int::class.java).single()
+
+    fun committedSessions(): List<Session> =
+        jdbc
+            .sql("SELECT id, uid, project_id, started_at FROM sessions ORDER BY id")
+            .query { row, _ ->
+                Session(
+                    id = row.getLong("id"),
+                    uid = row.getString("uid"),
+                    projectId = row.getLong("project_id").takeUnless { row.wasNull() },
+                    startedAt = Instant.parse(row.getString("started_at")),
+                )
+            }
+            .list()
+
+    fun committedTaskCount(): Int =
+        jdbc.sql("SELECT COUNT(*) FROM tasks").query(Int::class.java).single()
 
     fun committedTasks(): List<Pair<Task, Session>> =
         jdbc

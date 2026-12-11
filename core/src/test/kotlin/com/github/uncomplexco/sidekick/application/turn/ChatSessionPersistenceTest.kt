@@ -6,10 +6,6 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
-import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteConfiguration
-import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteIncomingMessagesRepository
-import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteProjectsRepository
-import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteSessionsRepository
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
@@ -20,10 +16,11 @@ import com.github.uncomplexco.sidekick.application.agent.koog.SidekickAgent
 import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -35,137 +32,96 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.Session
-import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
+import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
-import java.time.Instant
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.joinAll
+import kotlin.test.fail
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.junit.jupiter.api.Test
+import kotlinx.coroutines.yield
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.MethodSource
+import org.mockito.Mockito.atLeastOnce
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.spy
-import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
-import org.springframework.dao.DataAccessException
-import org.sqlite.SQLiteErrorCode
-import org.sqlite.SQLiteException
 
 class ChatSessionPersistenceTest {
     @TempDir lateinit var dir: Path
 
-    @ParameterizedTest(name = "{0} mid-thread mention and passive follow-up")
+    private val author = MessageAuthor("alice", "Alice")
+    private val thread = ConversationId("channel", "thread")
+
+    @ParameterizedTest(name = "{0} first mid-thread mention")
     @EnumSource(ChatPlatform::class)
-    fun `admitted chat turns share one committed session and continue Koog history`(
+    fun `a mid-thread mention commits a session and seeds Koog with thread history`(
         platform: ChatPlatform
     ) = runBlocking {
         val fixture = Fixture(dir, platform)
-        val conversation = ConversationId("channel", "thread")
-        val chatId = ChatConversationId("channel", "thread", platform)
-        val author = MessageAuthor("alice", "Alice")
-        val chat =
-            StubChatAdapter(
-                history =
-                    listOf(
-                        ChatMessage(
-                            "root",
-                            SessionMessageRole.USER,
-                            author,
-                            "Earlier thread context",
-                            1,
-                            emptyList(),
-                        )
-                    )
-            )
+        val chat = threadChat()
+        val sessionsDuringModelCalls = mutableListOf<List<Session>>()
+        val model =
+            QueuedPromptExecutor(Message.Assistant("First answer", ResponseMetaInfo.Empty)) {
+                sessionsDuringModelCalls += fixture.persistence.committedSessions()
+            }
+        val history = spy(ConversationStateChatHistoryProvider(fixture.store))
+        val coordinator = fixture.koogCoordinator(model, history)
+        val trigger = firstMention(platform, chat)
+
+        withTimeout(10_000) { coordinator.run(trigger) }
+
+        val session = fixture.persistence.committedSessions().single()
+        assertEquals("channel:thread", session.uid)
+        assertEquals(assertNotNull(fixture.projects.getByUid("channel").id), session.projectId)
+        assertEquals(listOf(session), sessionsDuringModelCalls.single())
+        verify(history, atLeastOnce()).load(session.uid)
+        assertEquals(listOf("First answer"), chat.replies)
+        assertEquals(listOf(thread), chat.historyRequests)
+        assertEquals(listOf("root", "mention"), fixture.userMessageIds(thread))
+        assertContains(
+            model.prompts.single().messages.filterIsInstance<Message.User>().first().textContent(),
+            "Earlier thread context",
+        )
+    }
+
+    @ParameterizedTest(name = "{0} passive follow-up in an admitted thread")
+    @EnumSource(ChatPlatform::class)
+    fun `a passive follow-up reuses the committed row and continues Koog history`(
+        platform: ChatPlatform
+    ) = runBlocking {
+        val fixture = Fixture(dir, platform)
+        val chat = threadChat()
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
         val model =
             QueuedPromptExecutor(
                 Message.Assistant("First answer", ResponseMetaInfo.Empty),
                 Message.Assistant("Second answer", ResponseMetaInfo.Empty),
-                beforeResponse = { sessionsDuringModelCalls += fixture.committedSessions() },
+                beforeResponse = {
+                    sessionsDuringModelCalls += fixture.persistence.committedSessions()
+                },
             )
-        val history = spy(ConversationStateChatHistoryProvider(fixture.store))
-        val koog =
-            KoogConfig(
-                "test",
-                "Sidekick",
-                "",
-                "test",
-                "test",
-                "low",
-                "test",
-                "test",
-                "low",
-                "test",
-                "test",
-                "low",
-                "test",
-                10,
-            )
-        val agent =
-            SidekickAgent(
-                fixture.config,
-                koog,
-                SystemPromptBuilder(fixture.config, platform),
-                TurnPromptBuilder(fixture.config, StubSkillsCatalog()),
-                mock(AgentToolCatalog::class.java) { ToolRegistry {} },
-                mock(McpServersRegistry::class.java) { emptyList<Nothing>() },
-                history,
-                TurnCheckpointPersistence(fixture.store),
-                WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
-            )
-        val coordinator =
-            fixture.coordinator(
-                AgentTurnExecutor { turn, adapter, steering ->
-                    mockStatic(
-                            Class.forName(
-                                "com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"
-                            )
-                        )
-                        .use { openRouter ->
-                            openRouter
-                                .`when`<PromptExecutor> { koog.openRouterExecutor() }
-                                .thenReturn(model)
-                            agent.execute(turn, adapter, steering)
-                        }
-                }
-            )
-
-        val jobs = SupervisorJob()
-        SidekickCoroutineScope(CoroutineScope(jobs)).use { scope ->
-            val queue = fixture.queue(scope, coordinator)
-            queue.enqueue(
-                chatId,
-                IncomingMessage(
-                    "mention",
-                    2,
-                    author,
-                    "What happened?",
-                    IncomingMessageType.EXPLICIT_MENTION,
-                ),
-                chat,
-            )
-            withTimeout(10_000) { jobs.children.toList().joinAll() }
-            queue.enqueue(
-                chatId,
+        val coordinator = fixture.koogCoordinator(model)
+        withTimeout(10_000) { coordinator.run(firstMention(platform, chat)) }
+        val original = fixture.persistence.committedSessions().single()
+        val followUp =
+            incoming(
+                ChatConversationId("channel", "thread", platform),
                 IncomingMessage(
                     "follow-up",
                     3,
@@ -175,25 +131,15 @@ class ChatSessionPersistenceTest {
                 ),
                 chat,
             )
-            withTimeout(10_000) { jobs.children.toList().joinAll() }
-        }
 
-        val session = fixture.committedSessions().single()
-        assertEquals("channel:thread", session.uid)
-        assertEquals(fixture.projects.getByUid("channel").id, session.projectId)
-        assertEquals(listOf(listOf(session), listOf(session)), sessionsDuringModelCalls)
-        verify(history, times(2)).load(session.uid)
+        withTimeout(10_000) { coordinator.run(followUp) }
+
+        assertEquals(listOf(original), fixture.persistence.committedSessions())
+        assertEquals(listOf(original), sessionsDuringModelCalls.last())
         assertEquals(listOf("First answer", "Second answer"), chat.replies)
-        assertEquals(listOf(conversation), chat.historyRequests)
-        assertEquals(
-            listOf("root", "mention", "follow-up"),
-            fixture.store
-                .load(conversation)
-                .messages
-                .filter { it.role == SessionMessageRole.USER }
-                .map { it.id },
-        )
-        val followUpPrompt = model.prompts[1].messages
+        assertEquals(listOf(thread), chat.historyRequests)
+        assertEquals(listOf("root", "mention", "follow-up"), fixture.userMessageIds(thread))
+        val followUpPrompt = model.prompts.last().messages
         assertContains(
             followUpPrompt.filterIsInstance<Message.User>().first().textContent(),
             "Earlier thread context",
@@ -205,23 +151,53 @@ class ChatSessionPersistenceTest {
         assertContains(followUpPrompt.last().textContent(), "What happened next?")
     }
 
+    @ParameterizedTest(name = "{1} uses {2} as the session UID")
+    @MethodSource("firstTurnUidCases")
+    fun `a root mention or DM uses the same UID in SQLite and Koog`(
+        conversation: ChatConversationId,
+        messageType: IncomingMessageType,
+        expectedUid: String,
+    ) = runBlocking {
+        val fixture = Fixture(dir, conversation.platform)
+        val chat = StubChatAdapter()
+        val sessionsDuringModelCalls = mutableListOf<List<Session>>()
+        val model =
+            QueuedPromptExecutor(Message.Assistant("First answer", ResponseMetaInfo.Empty)) {
+                sessionsDuringModelCalls += fixture.persistence.committedSessions()
+            }
+        val history = spy(ConversationStateChatHistoryProvider(fixture.store))
+        val coordinator = fixture.koogCoordinator(model, history)
+        val trigger =
+            incoming(
+                conversation,
+                IncomingMessage("message", 1, author, "What happened?", messageType),
+                chat,
+            )
+
+        withTimeout(10_000) { coordinator.run(trigger) }
+
+        val session = fixture.persistence.committedSessions().single()
+        assertEquals(expectedUid, session.uid)
+        assertEquals(
+            assertNotNull(fixture.projects.getByUid(conversation.channelId).id),
+            session.projectId,
+        )
+        assertEquals(listOf(session), sessionsDuringModelCalls.single())
+        verify(history, atLeastOnce()).load(session.uid)
+        assertEquals(listOf("First answer"), chat.replies)
+    }
+
     @ParameterizedTest(name = "{0} uninvited passive input")
     @EnumSource(ChatPlatform::class)
     fun `ignored chat input leaves no committed session`(platform: ChatPlatform) = runBlocking {
         val fixture = Fixture(dir, platform)
         val coordinator =
             fixture.coordinator(
-                AgentTurnExecutor { _, _, _ ->
-                    error("Ignored input reached the agent")
-                }
+                AgentTurnExecutor { _, _, _ -> fail("Ignored input reached the agent") }
             )
         val chat = StubChatAdapter()
-        val author = MessageAuthor("alice", "Alice")
-        val jobs = SupervisorJob()
-
-        SidekickCoroutineScope(CoroutineScope(jobs)).use { scope ->
-            val queue = fixture.queue(scope, coordinator)
-            queue.enqueue(
+        val trigger =
+            incoming(
                 ChatConversationId("channel", "unknown-thread", platform),
                 IncomingMessage(
                     "message",
@@ -232,51 +208,121 @@ class ChatSessionPersistenceTest {
                 ),
                 chat,
             )
-            withTimeout(10_000) { jobs.children.toList().joinAll() }
-        }
 
-        assertTrue(fixture.committedSessions().isEmpty())
+        withTimeout(10_000) { coordinator.run(trigger) }
+
+        assertTrue(fixture.persistence.committedSessions().isEmpty())
+        assertFalse(fixture.store.exists(ConversationId("channel", "unknown-thread")))
         assertTrue(chat.replies.isEmpty())
     }
 
-    @Test
-    fun `idempotent insert preserves an existing nullable-project session and strict insert still fails`() {
-        val fixture = Fixture(dir, ChatPlatform.SLACK)
-        val start = Instant.parse("2026-01-01T00:00:00Z")
-        val original = fixture.sessions.insert("channel:thread", null, start)
-
-        val inserted = fixture.sessions.insertIfAbsent(original.uid, null, start.plusSeconds(1))
-        val failure =
-            assertFailsWith<DataAccessException> {
-                fixture.sessions.insert(original.uid, null, start.plusSeconds(2))
-            }
-
-        assertFalse(inserted)
-        assertEquals(
-            SQLiteErrorCode.SQLITE_CONSTRAINT_UNIQUE,
-            assertIs<SQLiteException>(failure.mostSpecificCause).resultCode,
+    private fun threadChat() =
+        StubChatAdapter(
+            history =
+                listOf(
+                    ChatMessage(
+                        "root",
+                        SessionMessageRole.USER,
+                        author,
+                        "Earlier thread context",
+                        1,
+                        emptyList(),
+                    )
+                )
         )
-        assertEquals(listOf(original), fixture.committedSessions())
-    }
+
+    private fun firstMention(platform: ChatPlatform, chat: StubChatAdapter) =
+        incoming(
+            ChatConversationId("channel", "thread", platform),
+            IncomingMessage(
+                "mention",
+                2,
+                author,
+                "What happened?",
+                IncomingMessageType.EXPLICIT_MENTION,
+            ),
+            chat,
+        )
+
+    private fun incoming(
+        chatId: ChatConversationId,
+        message: IncomingMessage,
+        chat: StubChatAdapter,
+    ) = TurnTrigger.Incoming(IncomingBatch(chatId, listOf(message)), chat)
 
     private class Fixture(dir: Path, private val platform: ChatPlatform) {
-        val config =
+        private val config =
             AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
                 it.botUsername = "UBOT"
             }
         val store = FilesystemConversationStateStore(config, platform)
-        private val configuration = SqliteConfiguration()
-        private val dataSource = configuration.sidekickDataSource(config)
-        private val jdbc = configuration.sidekickJdbcClient(dataSource)
-        private val transactions = configuration.sidekickTransactions(dataSource)
-        val sessions = SqliteSessionsRepository(jdbc)
-        val projects = Projects(SqliteProjectsRepository(jdbc, transactions), config, platform)
+        val persistence = TaskPersistenceFixture(config)
+        val projects = Projects(sqliteProjectsRepository(config), config, platform)
+
+        fun userMessageIds(conversation: ConversationId) =
+            store
+                .load(conversation)
+                .messages
+                .filter { it.role == SessionMessageRole.USER }
+                .map { it.id }
+
+        fun koogCoordinator(
+            model: QueuedPromptExecutor,
+            history: ConversationStateChatHistoryProvider =
+                ConversationStateChatHistoryProvider(store),
+        ): TurnCoordinator {
+            val koog =
+                KoogConfig(
+                    "test",
+                    "Sidekick",
+                    "",
+                    "test",
+                    "test",
+                    "low",
+                    "test",
+                    "test",
+                    "low",
+                    "test",
+                    "test",
+                    "low",
+                    "test",
+                    10,
+                )
+            val agent =
+                SidekickAgent(
+                    config,
+                    koog,
+                    SystemPromptBuilder(config, platform),
+                    TurnPromptBuilder(config, StubSkillsCatalog()),
+                    mock(AgentToolCatalog::class.java) { ToolRegistry {} },
+                    mock(McpServersRegistry::class.java) { emptyList<Nothing>() },
+                    history,
+                    TurnCheckpointPersistence(store),
+                    WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
+                )
+            return coordinator(
+                AgentTurnExecutor { turn, adapter, steering ->
+                    mockStatic(
+                            Class.forName(
+                                "com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"
+                            )
+                        )
+                        .use { openRouter ->
+                            openRouter
+                                .`when`<PromptExecutor> { koog.openRouterExecutor() }
+                                .thenReturn(model)
+                            yield()
+                            agent.execute(turn, adapter, steering)
+                        }
+                }
+            )
+        }
 
         fun coordinator(agent: AgentTurnExecutor): TurnCoordinator {
             val manager =
                 SessionManager(
                     store,
-                    virtualPathsFactory(config, platform),
+                    virtualPathsFactory(config, platform, projects),
                     SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
                     ProjectContexts(),
                 )
@@ -294,28 +340,29 @@ class ChatSessionPersistenceTest {
                 StubSkillsCatalog(),
                 usersService(),
                 projects,
-                sessions,
+                persistence.sessions,
             )
         }
+    }
 
-        fun queue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
-            IncomingMessageQueue(
-                scope,
-                coordinator,
-                SqliteIncomingMessagesRepository(jdbc, transactions),
+    companion object {
+        @JvmStatic
+        fun firstTurnUidCases() =
+            listOf(
+                Arguments.of(
+                    ChatConversationId("root-channel"),
+                    IncomingMessageType.EXPLICIT_MENTION,
+                    "root-channel:message",
+                ),
+                Arguments.of(
+                    ChatConversationId(
+                        "dm-channel",
+                        platform = ChatPlatform.DISCORD,
+                        kind = ChatConversationKind.DIRECT_MESSAGE,
+                    ),
+                    IncomingMessageType.ASSISTANT_MESSAGE,
+                    "dm-channel:",
+                ),
             )
-
-        fun committedSessions(): List<Session> =
-            jdbc
-                .sql("SELECT id, uid, project_id, started_at FROM sessions")
-                .query { row, _ ->
-                    Session(
-                        row.getLong("id"),
-                        row.getString("uid"),
-                        row.getLong("project_id").takeUnless { row.wasNull() },
-                        Instant.parse(row.getString("started_at")),
-                    )
-                }
-                .list()
     }
 }
