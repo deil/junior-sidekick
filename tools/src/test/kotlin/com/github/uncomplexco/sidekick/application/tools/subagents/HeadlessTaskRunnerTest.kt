@@ -1,22 +1,114 @@
 package com.github.uncomplexco.sidekick.application.tools.subagents
 
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.MessagePart
+import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentRunResult
+import com.github.uncomplexco.sidekick.application.agent.KoogConfig
+import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
+import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolAccess
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.core.Session
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.EmptyTaskMcpRegistry
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.SubagentSessionProbe
 import com.github.uncomplexco.sidekick.testing.ToolCatalogFixture
+import com.github.uncomplexco.sidekick.tools.SidekickToolProvider
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.mockito.Mockito.mockStatic
 
 class HeadlessTaskRunnerTest {
     @TempDir lateinit var directory: Path
+
+    @Test
+    fun `accepted API run commits a session with the active Koog key and no root task`() =
+        runBlocking {
+            val config =
+                KoogConfig(
+                    "unused",
+                    "Test",
+                    "",
+                    "test",
+                    "test",
+                    "low",
+                    "test",
+                    "test",
+                    "medium",
+                    "test",
+                    "test",
+                    "high",
+                    "image",
+                    10,
+                )
+            val subagents = SubagentCatalogProvider {
+                SubagentCatalog(listOf(Subagent("general", "General", "Answer the question")))
+            }
+            lateinit var runtimeSessionId: String
+            val sessionReads = mutableListOf<Pair<Instant, List<Session>>>()
+            val probe = SubagentSessionProbe { runtimeSessionId = it }
+            val provider = SidekickToolProvider {
+                listOf(ToolRegistration(probe.name, ToolAccess.SHARED) { listOf(probe) })
+            }
+            val fixture = ToolCatalogFixture(directory, providers = listOf(provider))
+            val persistence = fixture.taskPersistence
+            val executor =
+                QueuedPromptExecutor(
+                    Message.Assistant(
+                        parts = listOf(MessagePart.Tool.Call("call-1", probe.name, "{}")),
+                        metaInfo = ResponseMetaInfo.Empty,
+                    ),
+                    Message.Assistant("Done", ResponseMetaInfo.Empty),
+                    beforeResponse = {
+                        sessionReads += Instant.now() to persistence.committedSessions()
+                    },
+                )
+            val runner = runner(fixture, KoogSubagentRunner(config, subagents, StubSkillsCatalog()))
+            val submittedAt = Instant.now()
+
+            val (runs, id) =
+                mockStatic(
+                        Class.forName(
+                            "com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"
+                        )
+                    )
+                    .use { model ->
+                        model
+                            .`when`<PromptExecutor> { config.openRouterExecutor() }
+                            .thenReturn(executor)
+                        coroutineScope {
+                            val runs =
+                                PublicTaskRuns(subagents, runner, SidekickCoroutineScope(this))
+                            val submission = runs.submit("ci", "general", "Find the answer")
+                            runs to assertIs<PublicTaskRuns.Submission.Accepted>(submission).id
+                        }
+                    }
+
+            assertEquals(PublicTaskRuns.Status.Completed("Done"), runs.status("ci", id))
+            val (observedAt, rows) = sessionReads.first()
+            val committedDuringRun = rows.single()
+            assertEquals("api-task-$id:api-task-$id-api-task-$id", runtimeSessionId)
+            assertEquals(runtimeSessionId, committedDuringRun.uid)
+            assertNull(committedDuringRun.projectId)
+            assertTrue(committedDuringRun.startedAt in submittedAt..observedAt)
+            assertEquals(listOf(committedDuringRun), persistence.committedSessions())
+            assertEquals(0, persistence.committedTaskCount())
+        }
 
     @Test
     fun `headless run seeds its workspace from the configured templates`() = runBlocking {
@@ -62,12 +154,13 @@ class HeadlessTaskRunnerTest {
         assertTrue(toolNames.containsAll(setOf("Read", "Task", "bash")))
     }
 
-    private fun runner(fixture: ToolCatalogFixture) =
+    private fun runner(fixture: ToolCatalogFixture, subagents: SubagentRunner = fixture.runner) =
         HeadlessTaskRunner(
             fixture.config,
             fixture.catalog,
-            fixture.runner,
+            subagents,
             WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
             EmptyTaskMcpRegistry,
+            fixture.taskPersistence.sessions,
         )
 }

@@ -23,8 +23,11 @@ import com.github.uncomplexco.sidekick.application.turn.ReplyAttachmentCollector
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import java.nio.file.Files
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +41,7 @@ class HeadlessTaskRunner(
     private val subagents: SubagentRunner,
     private val filesystems: WorkspaceFilesystemFactory,
     private val mcp: McpServersRegistry,
+    private val sessions: SessionsRepository,
 ) : IsolatedSubagentRunner {
     private val log = LoggerFactory.getLogger(HeadlessTaskRunner::class.java)
 
@@ -76,9 +80,16 @@ class HeadlessTaskRunner(
                 )
             val registry =
                 tools.bindDelegate(ToolExecutionContext(turn, HeadlessChat, attachments) {})
+            val koogRunId = RunId(conversationId, runId)
+            val sessionUid = koogRunId.sessionId(runId)
+
+            withContext(Dispatchers.IO) {
+                sessions.insert(sessionUid, projectId = null, startedAt = Instant.now())
+            }
+            log.info("Recorded API task session runId={} sessionUid={}", runId, sessionUid)
             return subagents.run(
                 runId,
-                RunId(conversationId, runId),
+                koogRunId,
                 subagent.name,
                 prompt,
                 registry,
