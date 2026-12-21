@@ -23,6 +23,7 @@ dependencies {
     implementation(libs.kotlin.reflect)
 
     developmentOnly(libs.spring.boot.devtools)
+    developmentOnly(libs.spring.boot.docker.compose)
 
     testImplementation(libs.spring.boot.starter.webmvc.test)
     testImplementation(libs.spring.boot.devtools)
@@ -53,6 +54,8 @@ tasks.named<BootRun>("bootRun") {
     jvmArgs(
         "-javaagent:${layout.buildDirectory.file("otel/opentelemetry-javaagent.jar").get().asFile}",
         "-Dotel.javaagent.configuration-file=${rootProject.file("observability/otel.properties")}",
+        "-Dspring.docker.compose.file=observability/docker-compose.yaml",
+        "-Dspring.docker.compose.lifecycle-management=start-only",
     )
 }
 

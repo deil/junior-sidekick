@@ -4,6 +4,7 @@ node = "24.22.1"
 pnpm = "12.15.0"
 
 [tasks]
+dev = "./gradlew :example-app:bootRun --args=--spring.profiles.active=local"
 test = "./gradlew test"
 build = "./gradlew build -x test"
 build-docker = "docker build . -t sidekick:latest"
