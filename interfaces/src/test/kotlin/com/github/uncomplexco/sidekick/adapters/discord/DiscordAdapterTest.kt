@@ -28,12 +28,11 @@ import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
-import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -556,7 +555,7 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    admission = TurnAdmission(manager),
+                    admission = InMemoryChatSessions().admission,
                     sessions = manager,
                     participation =
                         TurnParticipation(
@@ -577,7 +576,6 @@ class DiscordAdapterTest {
                     skills = StubSkillsCatalog(),
                     users = usersService(),
                     projects = projectsService(config, ChatPlatform.DISCORD),
-                    sessionRecords = InMemorySessionsRepository(),
                 )
             val scope = SidekickCoroutineScope()
             val usecase =
@@ -630,7 +628,7 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    admission = TurnAdmission(manager),
+                    admission = InMemoryChatSessions().admission,
                     sessions = manager,
                     participation =
                         TurnParticipation(
@@ -651,7 +649,6 @@ class DiscordAdapterTest {
                     skills = StubSkillsCatalog(),
                     users = usersService(),
                     projects = projectsService(config, ChatPlatform.DISCORD),
-                    sessionRecords = InMemorySessionsRepository(),
                 )
             val scope = SidekickCoroutineScope()
             val usecase =

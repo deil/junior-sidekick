@@ -16,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.time.Instant
 import kotlinx.serialization.json.Json
@@ -83,21 +84,21 @@ class FilesystemConversationStateStoreTest {
     }
 
     @Test
-    fun `stores conversation subscription and defaults to subscribed`() {
+    fun `reads legacy settings and omits the subscription flag on save`() {
         // Arrange
         val store = store()
         val conversationId = ConversationId("C123", "1700000000.000")
+        val settings = dir.resolve("state/slack/channels/C123/threads/1700000000.000/settings.json")
+        Files.createDirectories(settings.parent)
+        Files.writeString(settings, """{"intelligenceLevel":"ULTRATHINK","subscribed":false}""")
 
         // Act
-        val initial = store.load(conversationId)
-        assertEquals(true, initial.subscribed)
-
-        initial.subscribed = false
-        store.save(conversationId, initial)
-        val loaded = store.load(conversationId)
+        val state = store.load(conversationId)
+        store.save(conversationId, state)
 
         // Assert
-        assertEquals(false, loaded.subscribed)
+        assertEquals(AiModelProfile.ULTRATHINK, store.load(conversationId).aiModel)
+        assertFalse(Files.readString(settings).contains("subscribed"))
     }
 
     @Test

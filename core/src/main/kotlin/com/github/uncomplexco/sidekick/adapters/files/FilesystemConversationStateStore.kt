@@ -59,7 +59,6 @@ class FilesystemConversationStateStore(
             id = id,
             files = files.toMutableList(),
             aiModel = settings.intelligenceLevel,
-            subscribed = settings.subscribed,
             compactions = compactions.sortedBy { it.createdAtMs }.toMutableList(),
             messages = messages.sortedBy { it.createdAtMs }.toMutableList(),
             koogMessages = koogMessages.toMutableList(),
@@ -125,10 +124,7 @@ class FilesystemConversationStateStore(
         writeJson(
             folder.resolve("settings.json"),
             ConversationSettings.serializer(),
-            ConversationSettings(
-                intelligenceLevel = state.aiModel,
-                subscribed = state.subscribed,
-            ),
+            ConversationSettings(intelligenceLevel = state.aiModel),
         )
         val runtime = loadRuntime(folder)
         writeRuntime(folder, runtime.copy(stats = state.stats))

@@ -20,12 +20,11 @@ import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
-import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -227,7 +226,7 @@ class SlackActivityTest {
             )
         private val coordinator =
             TurnCoordinator(
-                TurnAdmission(sessions),
+                InMemoryChatSessions().admission,
                 sessions,
                 TurnParticipation(
                     config,
@@ -250,7 +249,6 @@ class SlackActivityTest {
                 StubSkillsCatalog(),
                 usersService(),
                 projectsService(config),
-                InMemorySessionsRepository(),
             )
         private val queue =
             IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())

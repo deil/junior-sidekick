@@ -7,8 +7,10 @@ import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
+import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.koog.ConversationStateChatHistoryProvider
 import com.github.uncomplexco.sidekick.application.agent.koog.McpServersRegistry
 import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
@@ -29,9 +31,13 @@ import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.Session
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
+import com.github.uncomplexco.sidekick.application.stats.AgentStats
+import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
@@ -41,9 +47,12 @@ import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
+import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -61,6 +70,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.spy
 import org.mockito.Mockito.verify
+import org.springframework.dao.DataAccessException
 
 class ChatSessionPersistenceTest {
     @TempDir lateinit var dir: Path
@@ -76,9 +86,11 @@ class ChatSessionPersistenceTest {
         val fixture = Fixture(dir, platform)
         val chat = threadChat()
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
+        val routesDuringModelCalls = mutableListOf<Set<String>>()
         val model =
             QueuedPromptExecutor(Message.Assistant("First answer", ResponseMetaInfo.Empty)) {
                 sessionsDuringModelCalls += fixture.persistence.committedSessions()
+                routesDuringModelCalls += fixture.subscribedUids()
             }
         val history = spy(ConversationStateChatHistoryProvider(fixture.store))
         val coordinator = fixture.koogCoordinator(model, history)
@@ -90,6 +102,7 @@ class ChatSessionPersistenceTest {
         assertEquals("channel:thread", session.uid)
         assertEquals(assertNotNull(fixture.projects.getByUid("channel").id), session.projectId)
         assertEquals(listOf(session), sessionsDuringModelCalls.single())
+        assertEquals(setOf("channel:thread"), routesDuringModelCalls.single())
         verify(history, atLeastOnce()).load(session.uid)
         assertEquals(listOf("First answer"), chat.replies)
         assertEquals(listOf(thread), chat.historyRequests)
@@ -157,6 +170,7 @@ class ChatSessionPersistenceTest {
         conversation: ChatConversationId,
         messageType: IncomingMessageType,
         expectedUid: String,
+        expectedSource: SubscriptionSource,
     ) = runBlocking {
         val fixture = Fixture(dir, conversation.platform)
         val chat = StubChatAdapter()
@@ -183,6 +197,10 @@ class ChatSessionPersistenceTest {
             session.projectId,
         )
         assertEquals(listOf(session), sessionsDuringModelCalls.single())
+        assertEquals(
+            setOf(expectedUid),
+            fixture.persistence.subscriptions.findSessionUids(expectedSource),
+        )
         verify(history, atLeastOnce()).load(session.uid)
         assertEquals(listOf("First answer"), chat.replies)
     }
@@ -215,6 +233,143 @@ class ChatSessionPersistenceTest {
         assertFalse(fixture.store.exists(ConversationId("channel", "unknown-thread")))
         assertTrue(chat.replies.isEmpty())
     }
+
+    @ParameterizedTest(name = "{0} legacy history without a SQL subscription")
+    @EnumSource(ChatPlatform::class)
+    fun `legacy subscribed history does not admit a passive message`(platform: ChatPlatform) =
+        runBlocking {
+            val fixture = Fixture(dir, platform)
+            fixture.recordLegacyHistory()
+            val original =
+                fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
+            val chat = StubChatAdapter()
+            val coordinator =
+                fixture.coordinator(AgentTurnExecutor { _, _, _ -> fail("Passive input ran") })
+
+            coordinator.run(threadInput(platform, chat, "passive", "What happened next?"))
+
+            assertTrue(fixture.subscribedUids().isEmpty())
+            assertEquals(listOf(original), fixture.persistence.committedSessions())
+            assertEquals(listOf("legacy"), fixture.userMessageIds(thread))
+            assertTrue(chat.replies.isEmpty())
+        }
+
+    @ParameterizedTest(name = "{0} explicit mention in a legacy session")
+    @EnumSource(ChatPlatform::class)
+    fun `an explicit mention adds a route to the existing legacy history`(platform: ChatPlatform) =
+        runBlocking {
+            val fixture = Fixture(dir, platform)
+            fixture.recordLegacyHistory()
+            val chat = threadChat()
+            val coordinator =
+                fixture.coordinator(
+                    AgentTurnExecutor { turn, _, _ ->
+                        assertEquals(
+                            listOf("legacy"),
+                            turn.context.conversation.history.messages.map { it.id },
+                        )
+                        answer("Answer")
+                    }
+                )
+
+            coordinator.run(firstMention(platform, chat))
+
+            assertEquals("channel:thread", fixture.persistence.committedSessions().single().uid)
+            assertEquals(setOf("channel:thread"), fixture.subscribedUids())
+            assertEquals(listOf("legacy", "mention"), fixture.userMessageIds(thread))
+            assertTrue(chat.historyRequests.isEmpty())
+            assertEquals(listOf("Answer"), chat.replies)
+        }
+
+    @ParameterizedTest(name = "{0} unsubscribes from one source")
+    @EnumSource(ChatPlatform::class)
+    fun `unsubscribe deletes the route and passive messages are ignored afterward`(
+        platform: ChatPlatform
+    ) = runBlocking {
+        val fixture = Fixture(dir, platform)
+        val coordinator = fixture.replyingCoordinator()
+        val chat = StubChatAdapter()
+        coordinator.run(firstMention(platform, chat))
+        val original = fixture.persistence.committedSessions().single()
+        val otherSource = SubscriptionSource("test:Other", "other")
+        fixture.persistence.subscriptions.subscribe(original.uid, otherSource)
+
+        coordinator.run(threadInput(platform, chat, "stop", "unsubscribe"))
+        coordinator.run(threadInput(platform, chat, "ignored", "What happened next?"))
+
+        assertTrue(fixture.subscribedUids().isEmpty())
+        assertEquals(
+            setOf(original.uid),
+            fixture.persistence.subscriptions.findSessionUids(otherSource),
+        )
+        assertEquals(listOf(original), fixture.persistence.committedSessions())
+        assertEquals(listOf("mention", "stop"), fixture.userMessageIds(thread))
+        assertEquals(
+            "UNSUBSCRIBE_COMMAND",
+            fixture.store.load(thread).messages.single { it.id == "stop" }.skippedReason,
+        )
+        assertEquals(listOf("Answer", "Unsubscribed. Mention me to resume"), chat.replies)
+    }
+
+    @ParameterizedTest(name = "{0} resumes a deleted route")
+    @EnumSource(ChatPlatform::class)
+    fun `explicit mention resumes the same session and history`(platform: ChatPlatform) =
+        runBlocking {
+            val fixture = Fixture(dir, platform)
+            val initial = fixture.replyingCoordinator()
+            val chat = StubChatAdapter()
+            initial.run(firstMention(platform, chat))
+            val original = fixture.persistence.committedSessions().single()
+            initial.run(threadInput(platform, chat, "stop", "unsubscribe"))
+            val resume =
+                fixture.coordinator(
+                    AgentTurnExecutor { turn, _, _ ->
+                        val history = turn.context.conversation.history.messages
+                        assertEquals(
+                            listOf("mention", "stop", "reply"),
+                            history.map { it.id },
+                        )
+                        answer("Resumed")
+                    }
+                )
+
+            resume.run(
+                threadInput(
+                    platform,
+                    chat,
+                    "resume",
+                    "Continue",
+                    IncomingMessageType.EXPLICIT_MENTION,
+                )
+            )
+
+            assertEquals(listOf(original), fixture.persistence.committedSessions())
+            assertEquals(setOf(original.uid), fixture.subscribedUids())
+            assertEquals(listOf("mention", "stop", "resume"), fixture.userMessageIds(thread))
+            assertEquals(listOf(thread), chat.historyRequests)
+            assertEquals(
+                listOf("Answer", "Unsubscribed. Mention me to resume", "Resumed"),
+                chat.replies,
+            )
+        }
+
+    @ParameterizedTest(name = "{0} subscription failure")
+    @EnumSource(ChatPlatform::class)
+    fun `a failed subscription rolls back the newly inserted session`(platform: ChatPlatform) =
+        runBlocking {
+            val fixture = Fixture(dir, platform)
+            val chat = StubChatAdapter()
+            val original = fixture.persistence.sessions.insert("other:thread", null, Instant.EPOCH)
+            fixture.persistence.subscriptions.subscribe(original.uid, fixture.threadSource)
+            val coordinator = fixture.replyingCoordinator()
+
+            assertFailsWith<DataAccessException> { coordinator.run(firstMention(platform, chat)) }
+
+            assertEquals(listOf(original), fixture.persistence.committedSessions())
+            assertEquals(setOf(original.uid), fixture.subscribedUids())
+            assertFalse(fixture.store.exists(thread))
+            assertTrue(chat.replies.isEmpty())
+        }
 
     private fun threadChat() =
         StubChatAdapter(
@@ -250,6 +405,19 @@ class ChatSessionPersistenceTest {
         chat: StubChatAdapter,
     ) = TurnTrigger.Incoming(IncomingBatch(chatId, listOf(message)), chat)
 
+    private fun threadInput(
+        platform: ChatPlatform,
+        chat: StubChatAdapter,
+        id: String,
+        text: String,
+        type: IncomingMessageType = IncomingMessageType.PASSIVE_MESSAGE,
+    ) =
+        incoming(
+            ChatConversationId("channel", "thread", platform),
+            IncomingMessage(id, 3, author, text, type),
+            chat,
+        )
+
     private class Fixture(dir: Path, private val platform: ChatPlatform) {
         private val config =
             AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
@@ -258,6 +426,30 @@ class ChatSessionPersistenceTest {
         val store = FilesystemConversationStateStore(config, platform)
         val persistence = TaskPersistenceFixture(config)
         val projects = Projects(sqliteProjectsRepository(config), config, platform)
+        val threadSource =
+            when (platform) {
+                ChatPlatform.SLACK -> SubscriptionSource("slack:Thread", "channel:thread")
+                ChatPlatform.DISCORD -> SubscriptionSource("discord:Thread", "thread")
+            }
+
+        fun subscribedUids() = persistence.subscriptions.findSessionUids(threadSource)
+
+        fun recordLegacyHistory() {
+            val id = ConversationId("channel", "thread")
+            val state = store.load(id)
+            state.messages +=
+                SessionMessage("legacy", SessionMessageRole.USER, text = "old", createdAtMs = 1)
+            store.save(id, state)
+            val settings =
+                config
+                    .stateDirectoryPath()
+                    .resolve(
+                        "${platform.name.lowercase()}/channels/channel/threads/thread/settings.json"
+                    )
+            Files.writeString(settings, """{"intelligenceLevel":"NORMAL","subscribed":true}""")
+        }
+
+        fun replyingCoordinator() = coordinator(AgentTurnExecutor { _, _, _ -> answer("Answer") })
 
         fun userMessageIds(conversation: ConversationId) =
             store
@@ -327,7 +519,11 @@ class ChatSessionPersistenceTest {
                     ProjectContexts(),
                 )
             return TurnCoordinator(
-                TurnAdmission(manager),
+                TurnAdmission(
+                    persistence.sessions,
+                    persistence.subscriptions,
+                    persistence.transactions,
+                ),
                 manager,
                 TurnParticipation(
                     config,
@@ -340,12 +536,17 @@ class ChatSessionPersistenceTest {
                 StubSkillsCatalog(),
                 usersService(),
                 projects,
-                persistence.sessions,
             )
         }
     }
 
     companion object {
+        private fun answer(text: String) =
+            TurnExecutionResult.Completed(
+                AgentResponse(text),
+                AgentStats("normal", AgentUsageStats()),
+            )
+
         @JvmStatic
         fun firstTurnUidCases() =
             listOf(
@@ -353,6 +554,13 @@ class ChatSessionPersistenceTest {
                     ChatConversationId("root-channel"),
                     IncomingMessageType.EXPLICIT_MENTION,
                     "root-channel:message",
+                    SubscriptionSource("slack:Thread", "root-channel:message"),
+                ),
+                Arguments.of(
+                    ChatConversationId("root-channel", platform = ChatPlatform.DISCORD),
+                    IncomingMessageType.EXPLICIT_MENTION,
+                    "root-channel:message",
+                    SubscriptionSource("discord:Thread", "message"),
                 ),
                 Arguments.of(
                     ChatConversationId(
@@ -362,6 +570,13 @@ class ChatSessionPersistenceTest {
                     ),
                     IncomingMessageType.ASSISTANT_MESSAGE,
                     "dm-channel:",
+                    SubscriptionSource("discord:DM", "dm-channel"),
+                ),
+                Arguments.of(
+                    ChatConversationId("D123"),
+                    IncomingMessageType.ASSISTANT_MESSAGE,
+                    "D123:",
+                    SubscriptionSource("slack:Thread", "D123:"),
                 ),
             )
     }

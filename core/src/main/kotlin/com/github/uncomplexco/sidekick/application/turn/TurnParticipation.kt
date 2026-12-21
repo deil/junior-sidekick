@@ -81,6 +81,15 @@ class TurnParticipation(
     private val deterministicClassifier: DeterministicParticipationClassifier,
     private val modelClassifier: ParticipationClassifier,
 ) {
+    fun controlDecision(messages: List<IncomingMessage>): TurnParticipationDecision? =
+        messages.asReversed().firstNotNullOfOrNull {
+            deterministicClassifier.controlDecision(
+                it.text,
+                it.type == IncomingMessageType.EXPLICIT_MENTION,
+                agentConfig.botUsername!!,
+            )
+        }
+
     suspend fun decide(input: TurnParticipationInput): TurnParticipationDecision {
         val turn = input.turn
         val botUser =
@@ -117,14 +126,16 @@ class TurnParticipation(
 @Component
 class DeterministicParticipationClassifier {
     fun classify(input: ParticipationClassifierInput): TurnParticipationDecision? {
-        val decisions = input.messages.map { classifyMessage(it, input) }
-        val subscriptionDecision = decisions.lastOrNull {
-            it is TurnParticipationDecision.Unsubscribe ||
-                (it is TurnParticipationDecision.Respond &&
-                    it.reason == TurnParticipationReason.EXPLICIT_MENTION)
-        }
-        if (subscriptionDecision != null) return subscriptionDecision
+        input.messages
+            .asReversed()
+            .firstNotNullOfOrNull {
+                controlDecision(it.text, it.isExplicitMention, input.botUser.username)
+            }
+            ?.let {
+                return it
+            }
 
+        val decisions = input.messages.map { classifyMessage(it, input) }
         decisions.filterIsInstance<TurnParticipationDecision.Respond>().firstOrNull()?.let {
             return it
         }
@@ -132,6 +143,19 @@ class DeterministicParticipationClassifier {
 
         return decisions.firstOrNull()
     }
+
+    internal fun controlDecision(
+        text: String,
+        isExplicitMention: Boolean,
+        botUsername: String,
+    ): TurnParticipationDecision? =
+        when {
+            UNSUBSCRIBE_COMMAND_RE.containsMatchIn(text) ->
+                TurnParticipationDecision.Unsubscribe(TurnParticipationReason.UNSUBSCRIBE_COMMAND)
+            isExplicitMention || text.contains("<@$botUsername>") ->
+                TurnParticipationDecision.Respond(TurnParticipationReason.EXPLICIT_MENTION)
+            else -> null
+        }
 
     private fun classifyMessage(
         message: ParticipationClassifierMessage,
@@ -141,10 +165,6 @@ class DeterministicParticipationClassifier {
         val otherParty = leadingSlackUserMention(text)
 
         return when {
-            isUnsubscribeCommand(text) ->
-                TurnParticipationDecision.Unsubscribe(TurnParticipationReason.UNSUBSCRIBE_COMMAND)
-            message.isExplicitMention || explicitMention(text, input.botUser.username) ->
-                TurnParticipationDecision.Respond(TurnParticipationReason.EXPLICIT_MENTION)
             text.isBlank() && !message.hasAttachments ->
                 TurnParticipationDecision.Skip(TurnParticipationReason.EMPTY_MESSAGE)
             otherParty != null ->
@@ -166,14 +186,6 @@ class DeterministicParticipationClassifier {
     }
 
     private fun isAcknowledgmentOnly(text: String): Boolean = ACKNOWLEDGMENT_ONLY_RE.matches(text)
-
-    private fun isUnsubscribeCommand(text: String): Boolean =
-        UNSUBSCRIBE_COMMAND_RE.containsMatchIn(text)
-
-    private fun explicitMention(
-        text: String,
-        botUsername: String,
-    ): Boolean = text.contains("<@$botUsername>")
 
     private fun leadingSlackUserMention(text: String): String? {
         val match = LEADING_SLACK_USER_MENTION_RE.find(text) ?: return null

@@ -28,12 +28,13 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
-import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.testAutomation
@@ -41,6 +42,7 @@ import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -60,7 +62,8 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
-    private val sessionsRepository = InMemorySessionsRepository()
+    private val chatSessions = InMemoryChatSessions()
+    private val threadSource = SubscriptionSource("slack:Thread", "C123:thread")
 
     private fun testQueue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
         IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
@@ -106,7 +109,7 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    TurnAdmission(sessions),
+                    chatSessions.admission,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -116,7 +119,6 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
-                    sessionsRepository,
                 )
             val chat = chat(replies, lifecycle, ingestedFiles = ingested)
 
@@ -145,7 +147,7 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    TurnAdmission(sessions),
+                    chatSessions.admission,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -155,7 +157,6 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
-                    sessionsRepository,
                 )
             val chat = chat(replies, mutableListOf())
             coordinator.runIncoming(ChatConversationId("C123", "thread"), incoming(1), chat)
@@ -199,7 +200,7 @@ class TurnCoordinatorTest {
                 val executed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -209,7 +210,6 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
 
                 coordinator.run(
@@ -244,7 +244,7 @@ class TurnCoordinatorTest {
                     val chat = chat(replies, mutableListOf(), outputEvents = events)
                     val coordinator =
                         TurnCoordinator(
-                            TurnAdmission(sessions),
+                            chatSessions.admission,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { _, _, _ ->
@@ -256,7 +256,6 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
-                            sessionsRepository,
                         )
                     val execution = async {
                         coordinator.runIncoming(
@@ -287,7 +286,10 @@ class TurnCoordinatorTest {
                         events,
                     )
                     val conversation = ConversationId("C123", "thread")
-                    assertEquals(true, sessions.isSubscribed(conversation))
+                    assertEquals(
+                        setOf("C123:thread"),
+                        chatSessions.subscriptions.findSessionUids(threadSource),
+                    )
                     assertStoppedMessages(store.load(conversation).messages)
                 }
             }
@@ -301,7 +303,7 @@ class TurnCoordinatorTest {
             val replies = mutableListOf<String>()
             val coordinator =
                 TurnCoordinator(
-                    TurnAdmission(sessions),
+                    chatSessions.admission,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { _, _, steer ->
@@ -313,7 +315,6 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
-                    sessionsRepository,
                 )
 
             // Act
@@ -340,14 +341,13 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> successfulResult() },
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
                 val inbox =
                     object : SteeringInbox {
@@ -412,7 +412,7 @@ class TurnCoordinatorTest {
                     TurnParticipation(config, DeterministicParticipationClassifier(), classifier)
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation,
                         AgentTurnExecutor { turn, _, steer ->
@@ -428,7 +428,6 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(reviewSkills()),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
                 val chat =
                     chat(
@@ -481,7 +480,7 @@ class TurnCoordinatorTest {
                     }
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, steer ->
@@ -491,7 +490,6 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
 
                 // Act
@@ -536,7 +534,7 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { initial, _, steer ->
@@ -547,7 +545,6 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
 
                 // Act
@@ -680,7 +677,7 @@ class TurnCoordinatorTest {
             val seen = mutableListOf<List<String>>()
             val coordinator =
                 TurnCoordinator(
-                    TurnAdmission(sessions),
+                    chatSessions.admission,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -694,7 +691,6 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
-                    sessionsRepository,
                 )
             val messages =
                 (1..2).map { index ->
@@ -742,7 +738,7 @@ class TurnCoordinatorTest {
                 val observed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -752,7 +748,6 @@ class TurnCoordinatorTest {
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
                 val messages =
                     (1..2).map { index ->
@@ -810,7 +805,7 @@ class TurnCoordinatorTest {
             val runs = mutableListOf<List<String>>()
             val coordinator =
                 TurnCoordinator(
-                    TurnAdmission(sessions),
+                    chatSessions.admission,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -823,7 +818,6 @@ class TurnCoordinatorTest {
                     StubSkillsCatalog(),
                     usersService(),
                     projectsService(config),
-                    sessionsRepository,
                 )
             val mention = incoming(if (unsubscribeLast) 1 else 2)
             val unsubscribe =
@@ -849,7 +843,10 @@ class TurnCoordinatorTest {
             val users = saved.messages.filter { it.role == SessionMessageRole.USER }
             assertEquals(listOf("m1", "m2"), users.map { it.id })
             assertEquals(listOf(mention.id), users.filter { it.explicitMention }.map { it.id })
-            assertEquals(!unsubscribeLast, saved.subscribed)
+            assertEquals(
+                if (unsubscribeLast) emptySet() else setOf("C123:thread"),
+                chatSessions.subscriptions.findSessionUids(threadSource),
+            )
             assertEquals(listOf(!unsubscribeLast, !unsubscribeLast), users.map { it.replied })
             assertEquals(1, replies.size)
             assertEquals(if (unsubscribeLast) 0 else 1, runs.size)
@@ -874,6 +871,8 @@ class TurnCoordinatorTest {
                 val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
                 val sessions = conversationManager(config, store)
                 val conversation = ConversationId("C123", "thread")
+                chatSessions.sessions.insert("C123:thread", null, Instant.EPOCH)
+                chatSessions.subscriptions.subscribe("C123:thread", threadSource)
                 sessions.recordIncomingMessages(
                     conversation,
                     false,
@@ -894,14 +893,13 @@ class TurnCoordinatorTest {
                 val events = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        TurnAdmission(sessions),
+                        chatSessions.admission,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> error("Skipped batch must not execute") },
                         StubSkillsCatalog(),
                         usersService(),
                         projectsService(config),
-                        sessionsRepository,
                     )
 
                 // Act
@@ -946,7 +944,7 @@ class TurnCoordinatorTest {
                     val blockedCompleted = CompletableDeferred<Unit>()
                     val coordinator =
                         TurnCoordinator(
-                            TurnAdmission(sessions),
+                            chatSessions.admission,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -961,7 +959,6 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
-                            sessionsRepository,
                         )
                     SidekickCoroutineScope().use { scope ->
                         val queue = testQueue(scope, coordinator)
@@ -1014,7 +1011,7 @@ class TurnCoordinatorTest {
                     val replies = mutableListOf<String>()
                     val coordinator =
                         TurnCoordinator(
-                            TurnAdmission(sessions),
+                            chatSessions.admission,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -1025,7 +1022,6 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                             usersService(),
                             projectsService(config),
-                            sessionsRepository,
                         )
                     val chat =
                         chat(
@@ -1090,7 +1086,7 @@ class TurnCoordinatorTest {
         val seenConversationIds = mutableListOf<ConversationId>()
         val executor =
             TurnCoordinator(
-                admission = TurnAdmission(manager),
+                admission = chatSessions.admission,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1106,7 +1102,6 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
-                sessionRecords = sessionsRepository,
             )
         val automation = testAutomation()
         val first = ConversationId("C123", "scheduled_32_first")
@@ -1157,7 +1152,7 @@ class TurnCoordinatorTest {
         val statusLines = mutableListOf<String?>()
         val executor =
             TurnCoordinator(
-                admission = TurnAdmission(manager),
+                admission = chatSessions.admission,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1167,7 +1162,6 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
-                sessionRecords = sessionsRepository,
             )
         val chat = chat(replies, lifecycle, statusLines)
         val message =
@@ -1210,7 +1204,7 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = TurnAdmission(manager),
+                admission = chatSessions.admission,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1231,7 +1225,6 @@ class TurnCoordinatorTest {
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
-                sessionRecords = sessionsRepository,
             )
         val chat =
             object : ChatPlatformAdapter {
@@ -1313,14 +1306,13 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = TurnAdmission(manager),
+                admission = chatSessions.admission,
                 sessions = manager,
                 participation = participation(config),
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
-                sessionRecords = sessionsRepository,
             )
         val message =
             IncomingMessage(
@@ -1352,14 +1344,13 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = TurnAdmission(manager),
+                admission = chatSessions.admission,
                 sessions = manager,
                 participation = participation(config),
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
                 projects = projectsService(config),
-                sessionRecords = sessionsRepository,
             )
         val message =
             IncomingMessage(

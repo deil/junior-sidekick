@@ -23,21 +23,8 @@ class SessionManager(
 ) {
     fun exists(conversationId: ConversationId): Boolean = store.exists(conversationId)
 
-    fun isSubscribed(conversationId: ConversationId): Boolean =
-        store.load(conversationId).subscribed
-
     fun resolveProjectContext(conversationId: ConversationId): ProjectContext =
         projectContexts.resolve(virtualPathsFactory.forConversation(conversationId).projectRoot)
-
-    suspend fun setSubscribed(
-        conversationId: ConversationId,
-        subscribed: Boolean,
-    ) =
-        store.withSessionLock(conversationId) {
-            val state = store.load(conversationId)
-            state.subscribed = subscribed
-            store.save(conversationId, state)
-        }
 
     suspend fun compactIfNeeded(
         conversationId: ConversationId,

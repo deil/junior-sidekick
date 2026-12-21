@@ -27,7 +27,6 @@ import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipati
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
@@ -108,7 +107,7 @@ fun userInteractionCoordinator(
             ProjectContexts(),
         )
     return TurnCoordinator(
-        TurnAdmission(sessions),
+        InMemoryChatSessions().admission,
         sessions,
         TurnParticipation(
             config,
@@ -125,6 +124,5 @@ fun userInteractionCoordinator(
         StubSkillsCatalog(),
         UsersService(users, clock),
         projectService,
-        InMemorySessionsRepository(),
     )
 }

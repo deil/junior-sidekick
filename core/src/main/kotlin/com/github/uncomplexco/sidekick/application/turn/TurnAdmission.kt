@@ -2,10 +2,15 @@ package com.github.uncomplexco.sidekick.application.turn
 
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.chat.subscriptionSource
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
+import com.github.uncomplexco.sidekick.application.utils.Loggers
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
+import com.github.uncomplexco.sidekick.ports.SubscriptionsRepository
+import com.github.uncomplexco.sidekick.ports.TransactionRunner
+import java.time.Instant
 import org.springframework.stereotype.Component
 
 sealed interface TurnAdmissionDecision {
@@ -13,67 +18,80 @@ sealed interface TurnAdmissionDecision {
         val conversationId: ConversationId,
         val seedHistory: Boolean,
         val explicitMention: Boolean,
+        val source: SubscriptionSource,
+        val invited: Boolean,
     ) : TurnAdmissionDecision
 
     data object Ignore : TurnAdmissionDecision
 }
 
 @Component
-class TurnAdmission(private val sessions: SessionManager) {
+class TurnAdmission(
+    private val sessionRecords: SessionsRepository,
+    private val subscriptions: SubscriptionsRepository,
+    private val transactions: TransactionRunner,
+) {
     fun admit(batch: IncomingBatch): TurnAdmissionDecision {
-        val candidates = batch.messages.mapNotNull { admitOne(batch.conversationId, it) }
+        val chatId = batch.conversationId
+        val invitations = batch.messages.filter { it.type != IncomingMessageType.PASSIVE_MESSAGE }
 
-        if (candidates.isEmpty()) {
-            return TurnAdmissionDecision.Ignore
+        if (invitations.isEmpty()) {
+            if (!chatId.isThread) return TurnAdmissionDecision.Ignore
+            val message = batch.messages.firstOrNull() ?: return TurnAdmissionDecision.Ignore
+            val source = chatId.subscriptionSource(message) ?: return TurnAdmissionDecision.Ignore
+            val uid =
+                subscriptions.findSessionUids(source).singleOrNull()
+                    ?: return TurnAdmissionDecision.Ignore
+            return TurnAdmissionDecision.Admitted(
+                conversationId = ConversationId.fromLockKey(uid),
+                seedHistory = false,
+                explicitMention = false,
+                source = source,
+                invited = false,
+            )
         }
 
-        val conversationIds = candidates.map { it.conversationId }.distinct()
+        val conversationIds =
+            invitations
+                .map {
+                    if (it.type == IncomingMessageType.EXPLICIT_MENTION)
+                        threadOrParent(chatId, it.id)
+                    else convert(chatId)
+                }
+                .distinct()
         require(conversationIds.size == 1) {
             "Inbound batch resolved to multiple conversations: $conversationIds"
         }
 
         return TurnAdmissionDecision.Admitted(
-            conversationId = candidates.first().conversationId,
-            seedHistory = candidates.any { it.seedHistory },
-            explicitMention = candidates.any { it.explicitMention },
+            conversationId = conversationIds.single(),
+            seedHistory =
+                chatId.isThread ||
+                    invitations.any { it.type == IncomingMessageType.ASSISTANT_MESSAGE },
+            explicitMention = invitations.any { it.type == IncomingMessageType.EXPLICIT_MENTION },
+            source = requireNotNull(chatId.subscriptionSource(invitations.first())),
+            invited = true,
         )
     }
 
-    private fun admitOne(
-        chatConversationId: ChatConversationId,
-        message: IncomingMessage,
-    ): Candidate? {
-        return when (message.type) {
-            IncomingMessageType.EXPLICIT_MENTION ->
-                Candidate(
-                    conversationId = threadOrParent(chatConversationId, message.id),
-                    seedHistory = chatConversationId.isThread,
-                    explicitMention = true,
-                )
+    fun unsubscribe(admitted: TurnAdmissionDecision.Admitted) {
+        val uid = admitted.conversationId.lockKey()
+        if (subscriptions.unsubscribe(uid, admitted.source)) {
+            Loggers.TURN_EXECUTOR.info("Unsubscribed chat session {} from {}", uid, admitted.source)
+        }
+    }
 
-            IncomingMessageType.ASSISTANT_MESSAGE ->
-                Candidate(
-                    conversationId = convert(chatConversationId),
-                    seedHistory = true,
-                    explicitMention = false,
-                )
-
-            IncomingMessageType.PASSIVE_MESSAGE -> {
-                if (chatConversationId.isThread) {
-                    val conversationId = convert(chatConversationId)
-                    if (sessions.exists(conversationId) && sessions.isSubscribed(conversationId)) {
-                        Candidate(
-                            conversationId = conversationId,
-                            seedHistory = false,
-                            explicitMention = false,
-                        )
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
+    suspend fun subscribe(admitted: TurnAdmissionDecision.Admitted, projectId: Long?) {
+        val uid = admitted.conversationId.lockKey()
+        val (created, subscribed) =
+            transactions.inTransaction {
+                val created = sessionRecords.insertIfAbsent(uid, projectId, Instant.now())
+                created to subscriptions.subscribe(uid, admitted.source)
             }
+        if (created)
+            Loggers.TURN_EXECUTOR.info("Started chat session {} for project {}", uid, projectId)
+        if (subscribed) {
+            Loggers.TURN_EXECUTOR.info("Subscribed chat session {} to {}", uid, admitted.source)
         }
     }
 
@@ -94,10 +112,4 @@ class TurnAdmission(private val sessions: SessionManager) {
         } else {
             ConversationId(id.channelId, messageId)
         }
-
-    private data class Candidate(
-        val conversationId: ConversationId,
-        val seedHistory: Boolean,
-        val explicitMention: Boolean,
-    )
 }

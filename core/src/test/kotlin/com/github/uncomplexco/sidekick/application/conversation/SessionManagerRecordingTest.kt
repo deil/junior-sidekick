@@ -265,11 +265,10 @@ class SessionManagerRecordingTest {
             }
 
         @Test
-        fun `recording retains the session model and subscription setting`() = runBlocking {
+        fun `recording retains the session model`() = runBlocking {
             // Arrange
             val state = store.load(conversationId)
             state.aiModel = AiModelProfile.ULTRATHINK
-            state.subscribed = false
             store.save(conversationId, state)
 
             // Act
@@ -278,7 +277,6 @@ class SessionManagerRecordingTest {
             // Assert
             assertEquals(AiModelProfile.ULTRATHINK, turn.context.aiModelProfile)
             assertEquals(AiModelProfile.ULTRATHINK, reload().aiModel)
-            assertEquals(false, reload().subscribed)
         }
     }
 

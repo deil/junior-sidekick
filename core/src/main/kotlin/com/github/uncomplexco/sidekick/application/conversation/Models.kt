@@ -20,7 +20,6 @@ data class ConversationState(
     val id: ConversationId,
     var files: MutableList<SessionFileRef>,
     var aiModel: AiModelProfile = AiModelProfile.NORMAL,
-    var subscribed: Boolean = true,
     var compactions: MutableList<SessionCompaction> = mutableListOf(),
     var messages: MutableList<SessionMessage> = mutableListOf(),
     var koogMessages: MutableList<Message> = mutableListOf(),
@@ -35,10 +34,7 @@ enum class AiModelProfile {
 }
 
 @Serializable
-data class ConversationSettings(
-    val intelligenceLevel: AiModelProfile = AiModelProfile.NORMAL,
-    val subscribed: Boolean = true,
-)
+data class ConversationSettings(val intelligenceLevel: AiModelProfile = AiModelProfile.NORMAL)
 
 @Serializable
 data class SessionFileRef(

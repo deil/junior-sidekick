@@ -1,29 +1,24 @@
 package com.github.uncomplexco.sidekick.application.conversation
 
-import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
-import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.context.ProjectContexts
-import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
 import com.github.uncomplexco.sidekick.application.turn.TurnAdmissionDecision
-import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
-import java.nio.file.Path
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
+import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertSame
-import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 
 class TurnAdmissionTest {
-    @TempDir lateinit var dir: Path
+    private val chatSessions = InMemoryChatSessions()
 
     @Test
     fun `app mention in channel root creates session from message id`() {
@@ -88,115 +83,18 @@ class TurnAdmissionTest {
     }
 
     @Test
-    fun `passive thread message with existing session continues without seeding`() = runBlocking {
+    fun `passive thread message with unsubscribed session is ignored`() {
         // Arrange
-        val agentSessions = agentSessions()
-        val sessionId = ConversationId("C123", "1700000000.000")
-        agentSessions.recordIncomingMessages(
-            conversationId = sessionId,
-            seedHistory = false,
-            historyLoader = { emptyList() },
-            messages =
-                listOf(
-                    SessionMessage(
-                        id = "seed",
-                        role = SessionMessageRole.USER,
-                        author = author(),
-                        text = "existing",
-                        fileIds = emptyList(),
-                        createdAtMs = 1,
-                    )
-                ),
-            files = emptyList(),
-            project = agentSessions.resolveProjectContext(sessionId),
-        )
-        val policy = TurnAdmission(agentSessions)
+        chatSessions.sessions.insert("C123:1700000000.000", null, Instant.EPOCH)
         val message = message(IncomingMessageType.PASSIVE_MESSAGE)
         val conversationId = ChatConversationId(channelId = "C123", threadId = "1700000000.000")
 
         // Act
-        val decision = trigger(policy, conversationId, message)
-
-        // Assert
-        val handle = assertIs<TurnAdmissionDecision.Admitted>(decision)
-        assertEquals(sessionId, handle.conversationId)
-        assertEquals(false, handle.seedHistory)
-        assertEquals(false, handle.explicitMention)
-    }
-
-    @Test
-    fun `passive thread message with unsubscribed session is ignored`() = runBlocking {
-        // Arrange
-        val agentSessions = agentSessions()
-        val sessionId = ConversationId("C123", "1700000000.000")
-        agentSessions.recordIncomingMessages(
-            conversationId = sessionId,
-            seedHistory = false,
-            historyLoader = { emptyList() },
-            messages =
-                listOf(
-                    SessionMessage(
-                        id = "seed",
-                        role = SessionMessageRole.USER,
-                        author = author(),
-                        text = "existing",
-                        fileIds = emptyList(),
-                        createdAtMs = 1,
-                    )
-                ),
-            files = emptyList(),
-            project = agentSessions.resolveProjectContext(sessionId),
-        )
-        agentSessions.setSubscribed(sessionId, false)
-        val policy = TurnAdmission(agentSessions)
-        val message = message(IncomingMessageType.PASSIVE_MESSAGE)
-        val conversationId = ChatConversationId(channelId = "C123", threadId = "1700000000.000")
-
-        // Act
-        val decision = trigger(policy, conversationId, message)
+        val decision = trigger(policy(), conversationId, message)
 
         // Assert
         assertSame(TurnAdmissionDecision.Ignore, decision)
     }
-
-    @Test
-    fun `explicit mention in unsubscribed thread is admitted without mutating subscription`() =
-        runBlocking {
-            // Arrange
-            val agentSessions = agentSessions()
-            val sessionId = ConversationId("C123", "1700000000.000")
-            agentSessions.recordIncomingMessages(
-                conversationId = sessionId,
-                seedHistory = false,
-                historyLoader = { emptyList() },
-                messages =
-                    listOf(
-                        SessionMessage(
-                            id = "seed",
-                            role = SessionMessageRole.USER,
-                            author = author(),
-                            text = "existing",
-                            fileIds = emptyList(),
-                            createdAtMs = 1,
-                        )
-                    ),
-                files = emptyList(),
-                project = agentSessions.resolveProjectContext(sessionId),
-            )
-            agentSessions.setSubscribed(sessionId, false)
-            val policy = TurnAdmission(agentSessions)
-            val message = message(IncomingMessageType.EXPLICIT_MENTION)
-            val conversationId = ChatConversationId(channelId = "C123", threadId = "1700000000.000")
-
-            // Act
-            val decision = trigger(policy, conversationId, message)
-
-            // Assert
-            val handle = assertIs<TurnAdmissionDecision.Admitted>(decision)
-            assertEquals(sessionId, handle.conversationId)
-            assertEquals(true, handle.explicitMention)
-            assertEquals(false, agentSessions.isSubscribed(sessionId))
-        }
 
     @Test
     fun `assistant message continues thread session and seeds history`() {
@@ -280,47 +178,30 @@ class TurnAdmissionTest {
     }
 
     @Test
-    fun `passive thread batch with existing conversation continues without seeding`() =
-        runBlocking {
-            // Arrange
-            val agentSessions = agentSessions()
-            val conversationId = ConversationId("C123", "1700000000.000")
-            agentSessions.recordIncomingMessages(
-                conversationId = conversationId,
-                seedHistory = false,
-                historyLoader = { emptyList() },
-                messages =
-                    listOf(
-                        SessionMessage(
-                            id = "seed",
-                            role = SessionMessageRole.USER,
-                            author = author(),
-                            text = "existing",
-                            fileIds = emptyList(),
-                            createdAtMs = 1,
-                        )
-                    ),
-                files = emptyList(),
-                project = agentSessions.resolveProjectContext(conversationId),
+    fun `passive thread batch with a SQL route continues without seeding`() {
+        // Arrange
+        val conversationId = ConversationId("C123", "1700000000.000")
+        chatSessions.sessions.insert("C123:1700000000.000", null, Instant.EPOCH)
+        chatSessions.subscriptions.subscribe(
+            "C123:1700000000.000",
+            SubscriptionSource("slack:Thread", "C123:1700000000.000"),
+        )
+        val chatConversationId = ChatConversationId(channelId = "C123", threadId = "1700000000.000")
+        val messages =
+            listOf(
+                message(IncomingMessageType.PASSIVE_MESSAGE, id = "1700000000.001"),
+                message(IncomingMessageType.PASSIVE_MESSAGE, id = "1700000000.002"),
             )
-            val policy = TurnAdmission(agentSessions)
-            val chatConversationId =
-                ChatConversationId(channelId = "C123", threadId = "1700000000.000")
-            val messages =
-                listOf(
-                    message(IncomingMessageType.PASSIVE_MESSAGE, id = "1700000000.001"),
-                    message(IncomingMessageType.PASSIVE_MESSAGE, id = "1700000000.002"),
-                )
 
-            // Act
-            val decision = trigger(policy, chatConversationId, messages)
+        // Act
+        val decision = trigger(policy(), chatConversationId, messages)
 
-            // Assert
-            val handle = assertIs<TurnAdmissionDecision.Admitted>(decision)
-            assertEquals(conversationId, handle.conversationId)
-            assertEquals(false, handle.seedHistory)
-            assertEquals(false, handle.explicitMention)
-        }
+        // Assert
+        val handle = assertIs<TurnAdmissionDecision.Admitted>(decision)
+        assertEquals(conversationId, handle.conversationId)
+        assertEquals(false, handle.seedHistory)
+        assertEquals(false, handle.explicitMention)
+    }
 
     @Test
     fun `thread batch aggregates explicit mention and seed history with any true`() {
@@ -379,7 +260,7 @@ class TurnAdmissionTest {
         assertFailsWith<IllegalArgumentException> { trigger(policy, conversationId, messages) }
     }
 
-    private fun policy(): TurnAdmission = TurnAdmission(agentSessions())
+    private fun policy(): TurnAdmission = chatSessions.admission
 
     private fun trigger(
         policy: TurnAdmission,
@@ -392,23 +273,6 @@ class TurnAdmissionTest {
         conversationId: ChatConversationId,
         messages: List<IncomingMessage>,
     ): TurnAdmissionDecision = policy.admit(IncomingBatch(conversationId, messages))
-
-    private fun agentSessions(): SessionManager {
-        val config =
-            AgentConfig(
-                "Sidekick",
-                dir.resolve("state").toString(),
-                dir.resolve("workspace").toString(),
-            )
-        return SessionManager(
-            FilesystemConversationStateStore(config, ChatPlatform.SLACK),
-            virtualPathsFactory(config, ChatPlatform.SLACK),
-            SessionContextCompactor(
-                summarizer = { _, _, messages -> "summary for ${messages.size} messages" }
-            ),
-            ProjectContexts(),
-        )
-    }
 
     private fun message(
         trigger: IncomingMessageType,
