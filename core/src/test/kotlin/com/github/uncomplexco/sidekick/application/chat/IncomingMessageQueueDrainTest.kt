@@ -57,17 +57,41 @@ class IncomingMessageQueueDrainTest {
             // Arrange
             enqueue("root", key = null)
             val first = next()
+            enqueue("waiting", key = "root")
 
             // Act
             requestStop("root")
-            enqueue("thread-reply", key = "root")
+            val accepted = enqueue("thread-reply", key = "root")
 
             // Assert
+            assertFalse(accepted)
             assertTrue(first.inbox.stopRequested())
             assertEquals(SteeringInput.StopRequested, first.inbox.drain())
             first.finish.complete(Unit)
             job.children.toList().forEach { it.join() }
             assertTrue(started.tryReceive().isFailure)
+        }
+
+        @Test
+        fun `stop leaves pending input addressed to another DM reply target`() = queueTest {
+            // Arrange
+            enqueue("root", key = null, channel = "D123", sessionThreadId = "")
+            val first = next()
+            enqueue("other-target", key = null, channel = "D123", sessionThreadId = "")
+
+            // Act
+            requestStop("root", channel = "D123")
+            val accepted = enqueue("root", key = null, channel = "D123", sessionThreadId = "")
+            val result = first.inbox.drain()
+            first.finish.complete(Unit)
+            val second = next()
+
+            // Assert
+            assertFalse(accepted)
+            assertEquals(SteeringInput.StopRequested, result)
+            assertEquals(listOf("other-target"), second.messages)
+            assertFalse(second.inbox.stopRequested())
+            second.finish.complete(Unit)
         }
 
         @Test
@@ -141,60 +165,6 @@ class IncomingMessageQueueDrainTest {
             assertEquals(listOf("second", "third"), first.inbox.drainIds())
             assertTrue(started.tryReceive().isFailure)
             first.finish.complete(Unit)
-        }
-
-        @Test
-        fun `pending messages wait for the active handler then form one next batch`() = queueTest {
-            // Arrange
-            enqueue("first")
-            val first = next()
-            enqueue("second")
-            enqueue("third")
-
-            // Act
-            assertTrue(started.tryReceive().isFailure)
-            first.finish.complete(Unit)
-            val second = next()
-
-            // Assert
-            assertEquals(listOf("second", "third"), second.messages)
-            assertFailsWith<IllegalStateException> { first.inbox.drain() }
-            second.finish.complete(Unit)
-        }
-
-        @Test
-        fun `another key progresses while the first handler is blocked`() = queueTest {
-            // Arrange
-            enqueue("first", "blocked")
-            val blocked = next()
-
-            // Act
-            enqueue("second", "independent")
-            val independent = next()
-
-            // Assert
-            assertEquals(listOf("second"), independent.messages)
-            assertEquals("independent", independent.key)
-            assertTrue(!blocked.finish.isCompleted)
-            independent.finish.complete(Unit)
-            blocked.finish.complete(Unit)
-        }
-
-        @Test
-        fun `enqueues for an owned key retain its delivery context`() = queueTest {
-            // Arrange
-            enqueue("first")
-            val first = next()
-
-            // Act
-            enqueue("second", chat = mock(ChatPlatformAdapter::class.java))
-            first.finish.complete(Unit)
-            val second = next()
-
-            // Assert
-            assertEquals(listOf("second"), second.messages)
-            assertSame(first.chat, second.chat)
-            second.finish.complete(Unit)
         }
 
         @Test
@@ -472,8 +442,8 @@ class IncomingMessageQueueDrainTest {
             IncomingMessageQueue(
                 SidekickCoroutineScope(CoroutineScope(job)),
                 InMemoryIncomingMessagesRepository(),
-            ) { _, batch, chat, inbox ->
-                val key = batch.conversationId.threadId ?: batch.messages.single().id
+            ) { conversationId, batch, chat, inbox ->
+                val key = conversationId.threadId
                 val count = active.computeIfAbsent(key) { AtomicInteger() }
                 if (count.incrementAndGet() != 1) overlaps.incrementAndGet()
                 val invocation = Invocation(key, batch.messages.map { it.id }, chat, inbox)
@@ -490,10 +460,12 @@ class IncomingMessageQueueDrainTest {
             value: String,
             key: String? = "key",
             chat: ChatPlatformAdapter = this.chat,
-        ) {
+            channel: String = "C123",
+            sessionThreadId: String = key ?: value,
+        ): Boolean =
             queue.enqueue(
-                ChatConversationId("C123", key),
-                ConversationId("C123", key ?: value),
+                ChatConversationId(channel, key),
+                ConversationId(channel, sessionThreadId),
                 IncomingMessage(
                     value,
                     1,
@@ -503,12 +475,11 @@ class IncomingMessageQueueDrainTest {
                 ),
                 chat,
             )
-        }
 
         suspend fun next(): Invocation = started.receive()
 
-        suspend fun requestStop(key: String = "key") {
-            queue.requestStop(ChatConversationId("C123", key))
+        suspend fun requestStop(key: String = "key", channel: String = "C123") {
+            queue.requestStop(ChatConversationId(channel, key))
         }
     }
 

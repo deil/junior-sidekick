@@ -364,6 +364,79 @@ class TurnCoordinatorTest {
 
     @Nested
     inner class Steering {
+        @Test
+        fun `steering keeps the active reply destination and reacts through each input adapter`() =
+            runBlocking {
+                withTimeout(5_000) {
+                    // Arrange
+                    val config = config()
+                    val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
+                    val started = CompletableDeferred<Unit>()
+                    val drain = CompletableDeferred<Unit>()
+                    val recorded = CompletableDeferred<RecordedTurn>()
+                    val completed = CompletableDeferred<Unit>()
+                    val rootReplies = mutableListOf<String>()
+                    val otherReplies = mutableListOf<String>()
+                    val rootReactions = mutableListOf<Pair<String, String>>()
+                    val otherReactions = mutableListOf<Pair<String, String>>()
+                    val rootChat =
+                        chat(rootReplies, mutableListOf(), messageLifecycle = rootReactions)
+                    val otherChat =
+                        chat(
+                            otherReplies,
+                            mutableListOf(),
+                            messageLifecycle = otherReactions,
+                            onCompleted = { if (it.id == "m2") completed.complete(Unit) },
+                        )
+                    val coordinator =
+                        TurnCoordinator(
+                            conversationManager(config, store),
+                            participation(config),
+                            AgentTurnExecutor { _, _, steering ->
+                                started.complete(Unit)
+                                drain.await()
+                                recorded.complete(checkNotNull(steering.drain()))
+                                successfulResult()
+                            },
+                            StubSkillsCatalog(),
+                        )
+                    val dm = ChatConversationId("D123")
+                    val session = ConversationId("D123", "")
+                    val trigger = IncomingMessageType.ASSISTANT_MESSAGE
+                    SidekickCoroutineScope().use { scope ->
+                        val queue = testQueue(scope, coordinator)
+                        queue.enqueue(dm, session, incoming(1).copy(type = trigger), rootChat)
+                        started.await()
+
+                        // Act
+                        queue.enqueue(dm, session, incoming(3).copy(type = trigger), otherChat)
+                        queue.enqueue(dm, session, incoming(2).copy(type = trigger), otherChat)
+                        drain.complete(Unit)
+                        val steered = recorded.await()
+                        completed.await()
+
+                        // Assert
+                        assertEquals(listOf("m1", "m3", "m2"), steered.messages.map { it.id })
+                        assertEquals("m3", steered.context.lastMessageId)
+                        assertEquals(1, rootReplies.size)
+                        assertTrue(otherReplies.isEmpty())
+                        assertEquals(
+                            listOf("m1" to "processing", "m1" to "completed"),
+                            rootReactions,
+                        )
+                        assertEquals(
+                            listOf(
+                                "m3" to "processing",
+                                "m2" to "processing",
+                                "m3" to "completed",
+                                "m2" to "completed",
+                            ),
+                            otherReactions,
+                        )
+                    }
+                }
+            }
+
         @ParameterizedTest
         @ValueSource(booleans = [false, true])
         fun `steered inputs share the active turn outcome while input after the final drain starts another turn`(

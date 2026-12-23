@@ -60,9 +60,7 @@ class TurnCoordinator(
         var stoppedConversation: ConversationId? = null
         try {
             chat.lifecycle.begin()
-            val messages = batch.messages.sortedBy { it.createdAtMs }
-            val seedHistory = shouldSeedHistory(batch.conversationId, messages)
-            if (processIncoming(conversationId, seedHistory, messages, chat, inbox)) {
+            if (processIncoming(conversationId, batch, chat, inbox)) {
                 stoppedConversation = conversationId
             }
         } finally {
@@ -112,14 +110,15 @@ class TurnCoordinator(
 
     private suspend fun processIncoming(
         conversationId: ConversationId,
-        seedHistory: Boolean,
-        messages: List<IncomingMessage>,
+        batch: IncomingBatch,
         chat: ChatPlatformAdapter,
         inbox: SteeringInbox?,
     ): Boolean {
         val turnStartedAt = TimeSource.Monotonic.markNow()
+        val messages = batch.messages
+        val inputs = messages.map { TurnInput(it, batch.messageChats[it] ?: chat) }
         val project = sessions.resolveProjectContext(conversationId)
-        val (currentMessages, attachedFiles) = prepareMessages(messages, conversationId, chat)
+        val (currentMessages, attachedFiles) = prepareMessages(inputs, conversationId)
 
         sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
@@ -132,7 +131,7 @@ class TurnCoordinator(
         val turn =
             sessions.recordIncomingMessages(
                 conversationId = conversationId,
-                seedHistory = seedHistory,
+                seedHistory = shouldSeedHistory(batch.conversationId, messages),
                 historyLoader = chat::loadHistory,
                 messages = currentMessages,
                 files = attachedFiles,
@@ -148,7 +147,7 @@ class TurnCoordinator(
 
         return when (participationDecision) {
             is TurnParticipationDecision.Respond ->
-                respondToIncoming(messages, turn, chat, turnStartedAt, inbox)
+                respondToIncoming(inputs, turn, chat, turnStartedAt, inbox)
 
             is TurnParticipationDecision.Skip -> {
                 log.debug(
@@ -178,14 +177,14 @@ class TurnCoordinator(
     }
 
     private suspend fun respondToIncoming(
-        messages: List<IncomingMessage>,
+        inputs: List<TurnInput>,
         turn: RecordedTurn,
         chat: ChatPlatformAdapter,
         turnStartedAt: TimeMark,
         inbox: SteeringInbox?,
     ): Boolean {
-        val respondingMessages = messages.toMutableList()
-        respondingMessages.forEach { chat.lifecycle.markProcessing(it) }
+        val respondingInputs = inputs.toMutableList()
+        respondingInputs.forEach { it.chat.lifecycle.markProcessing(it.message) }
         var stopObserved = false
 
         try {
@@ -202,35 +201,36 @@ class TurnCoordinator(
                         stopObserved = true
                         return@executeAgentTurn null
                     }
+                    input as SteeringInput.Messages
                     val pending =
-                        (input as SteeringInput.Messages).messages.sortedBy { it.createdAtMs }
+                        input.messages.map { TurnInput(it, input.messageChats[it] ?: chat) }
                     if (pending.isEmpty()) null
                     else {
                         val (recorded, files) =
-                            prepareMessages(pending, turn.context.conversation.conversationId, chat)
+                            prepareMessages(pending, turn.context.conversation.conversationId)
                         val updated = sessions.appendIncomingMessages(currentTurn, recorded, files)
-                        respondingMessages += pending
-                        pending.forEach { chat.lifecycle.markProcessing(it) }
+                        respondingInputs += pending
+                        pending.forEach { it.chat.lifecycle.markProcessing(it.message) }
                         log.info(
                             "{} steered turn={} messages={}",
                             turn.context.conversation.conversationId.lockKey(),
                             turn.context.turnId,
-                            pending.map { it.id },
+                            pending.map { it.message.id },
                         )
                         updated
                     }
                 }
             if (outcome == TurnOutcome.COMPLETED) {
-                respondingMessages.forEach { chat.lifecycle.markCompleted(it) }
+                respondingInputs.forEach { it.chat.lifecycle.markCompleted(it.message) }
             } else {
-                respondingMessages.forEach { chat.lifecycle.markFailed(it) }
+                respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
             }
             return outcome == TurnOutcome.STOPPED
         } catch (error: CancellationException) {
-            respondingMessages.forEach { chat.lifecycle.markFailed(it) }
+            respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
             throw error
         } catch (error: Exception) {
-            respondingMessages.forEach { chat.lifecycle.markFailed(it) }
+            respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
             throw error
         }
     }
@@ -333,12 +333,11 @@ class TurnCoordinator(
     }
 
     private suspend fun prepareMessages(
-        messages: List<IncomingMessage>,
+        inputs: List<TurnInput>,
         conversationId: ConversationId,
-        chat: ChatPlatformAdapter,
     ): Pair<List<SessionMessage>, List<IncomingChatFile>> {
         val attachedFiles = mutableListOf<IncomingChatFile>()
-        val recorded = messages.map { message ->
+        val recorded = inputs.map { (message, chat) ->
             val files = chat.ingestFiles(conversationId, message.files.take(MAX_INCOMING_FILES))
             attachedFiles += files
             SessionMessage(
@@ -357,6 +356,8 @@ class TurnCoordinator(
         }
         return recorded to attachedFiles
     }
+
+    private data class TurnInput(val message: IncomingMessage, val chat: ChatPlatformAdapter)
 
     private fun automationMessage(automation: Automation, startedAtMs: Long): SessionMessage =
         SessionMessage(

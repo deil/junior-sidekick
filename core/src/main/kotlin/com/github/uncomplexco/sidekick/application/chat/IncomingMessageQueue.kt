@@ -19,7 +19,10 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
 
 sealed interface SteeringInput {
-    data class Messages(val messages: List<IncomingMessage>) : SteeringInput
+    data class Messages(
+        val messages: List<IncomingMessage>,
+        val messageChats: Map<IncomingMessage, ChatPlatformAdapter> = emptyMap(),
+    ) : SteeringInput
 
     data object StopRequested : SteeringInput
 }
@@ -51,7 +54,7 @@ internal constructor(
         },
     )
 
-    private val activeConsumers = mutableMapOf<BatchKey, ConsumerState>()
+    private val activeConsumers = mutableMapOf<String, ConsumerState>()
     private val mutex = Mutex()
 
     suspend fun enqueue(
@@ -68,25 +71,24 @@ internal constructor(
         )
 
         val key = batchKeyFor(chatConversationId, message)
+        val sessionUid = conversationId.lockKey()
 
         return mutex.withLock {
             if (
-                activeConsumers.any { (owned, consumer) ->
+                activeConsumers.values.any { consumer ->
                     consumer.stopRequested &&
-                        owned.matches(
-                            key.conversationId.channelId,
-                            key.conversationId.platform,
-                            key.threadId,
-                        )
+                        consumer.replyKey.matches(key.conversationId, key.threadId)
                 }
             ) {
                 return@withLock false
             }
-            messages.append(key, message)
-            if (!activeConsumers.containsKey(key)) {
-                val consumer = ConsumerState(conversationId, chat)
-                activeConsumers[key] = consumer
-                startQueueConsumer(key, consumer)
+            val id = messages.append(key, message)
+            val active = activeConsumers[sessionUid]
+            val consumer = active ?: ConsumerState(key)
+            consumer.pendingChats.getOrPut(key) { mutableMapOf() }[id] = chat
+            if (active == null) {
+                activeConsumers[sessionUid] = consumer
+                startQueueConsumer(conversationId, consumer)
             }
             true
         }
@@ -94,39 +96,43 @@ internal constructor(
 
     suspend fun requestStop(conversationId: ChatConversationId) {
         mutex.withLock {
-            activeConsumers
-                .filterKeys {
-                    it.matches(
-                        conversationId.channelId,
-                        conversationId.platform,
-                        conversationId.threadId,
-                    )
-                }
-                .forEach { (key, consumer) ->
+            activeConsumers.values.forEach { consumer ->
+                val stopsActiveTurn =
+                    consumer.replyKey.matches(conversationId, conversationId.threadId)
+                val discarded =
+                    consumer.pendingChats.keys.filterTo(mutableSetOf()) {
+                        it.matches(conversationId, conversationId.threadId)
+                    }
+                if (stopsActiveTurn) {
                     consumer.stopRequested = true
-                    messages.drain(key)
-                    log.info("{} stop requested", key.conversationId.logLabel())
+                    discarded += consumer.replyKey
                 }
+                if (discarded.isNotEmpty()) {
+                    messages.drain(discarded)
+                    consumer.pendingChats.keys.removeAll(discarded)
+                    log.info("{} stop requested", conversationId.logLabel())
+                }
+            }
         }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun startQueueConsumer(key: BatchKey, consumer: ConsumerState) {
-        log.info("{} acquired queue consumer", key.conversationId.logLabel())
+    private fun startQueueConsumer(conversationId: ConversationId, consumer: ConsumerState) {
+        val sessionUid = conversationId.lockKey()
+        log.info("{} acquired queue consumer", sessionUid)
         scope.launch(Dispatchers.Default) {
             try {
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val batch = mutex.withLock {
-                        val pending = messages.drain(key)
+                        val pending = drainPending(consumer)
                         if (pending.isEmpty()) {
-                            activeConsumers.remove(key)
-                            log.info(
-                                "{} released queue consumer",
-                                key.conversationId.logLabel(),
-                            )
+                            activeConsumers.remove(sessionUid)
+                            log.info("{} released queue consumer", sessionUid)
                             return@launch
                         }
+                        consumer.replyKey = pending.first().key
+                        consumer.stopRequested = false
                         pending
                     }
                     val active = AtomicBoolean(true)
@@ -139,17 +145,28 @@ internal constructor(
 
                             override suspend fun drain(): SteeringInput = mutex.withLock {
                                 check(active.get()) { "Steering inbox is no longer active" }
-                                if (consumer.stopRequested) SteeringInput.StopRequested
-                                else SteeringInput.Messages(messages.drain(key))
+                                if (consumer.stopRequested)
+                                    return@withLock SteeringInput.StopRequested
+
+                                val pending = drainPending(consumer)
+                                SteeringInput.Messages(
+                                    pending.map { it.message },
+                                    pending.associate { it.message to it.chat },
+                                )
                             }
                         }
 
                     try {
                         currentCoroutineContext().ensureActive()
+                        val first = batch.first()
                         handleBatch(
-                            consumer.conversationId,
-                            IncomingBatch(key.conversationId, batch),
-                            consumer.chat,
+                            conversationId,
+                            IncomingBatch(
+                                first.key.conversationId,
+                                batch.map { it.message },
+                                batch.associate { it.message to it.chat },
+                            ),
+                            first.chat,
                             inbox,
                         )
                     } catch (error: CancellationException) {
@@ -157,7 +174,7 @@ internal constructor(
                     } catch (error: Exception) {
                         log.error(
                             "{} failed to process batch",
-                            key.conversationId.logLabel(),
+                            sessionUid,
                             error,
                         )
                     } finally {
@@ -167,8 +184,8 @@ internal constructor(
             } finally {
                 withContext(NonCancellable) {
                     mutex.withLock {
-                        if (activeConsumers.remove(key, consumer)) {
-                            log.info("{} queue consumer stopped", key.conversationId.logLabel())
+                        if (activeConsumers.remove(sessionUid, consumer)) {
+                            log.info("{} queue consumer stopped", sessionUid)
                         }
                     }
                 }
@@ -176,21 +193,33 @@ internal constructor(
         }
     }
 
-    private fun BatchKey.matches(
-        channelId: String,
-        platform: ChatPlatform,
-        threadId: String?,
-    ): Boolean =
-        conversationId.platform == platform &&
-            conversationId.channelId == channelId &&
+    private suspend fun drainPending(consumer: ConsumerState): List<QueuedInput> {
+        val chats = consumer.pendingChats
+        val pending =
+            messages.drain(chats.keys).map { row ->
+                val byId = chats.getValue(row.key)
+                // An existing row can be drained when live input supplies its legacy key's context.
+                QueuedInput(row.key, row.message, byId[row.id] ?: byId.values.first())
+            }
+        chats.clear()
+        return pending
+    }
+
+    private fun BatchKey.matches(chat: ChatConversationId, threadId: String?): Boolean =
+        conversationId.platform == chat.platform &&
+            conversationId.channelId == chat.channelId &&
             this.threadId == threadId
 
-    private class ConsumerState(
-        val conversationId: ConversationId,
-        val chat: ChatPlatformAdapter,
-    ) {
+    private class ConsumerState(var replyKey: BatchKey) {
+        val pendingChats = mutableMapOf<BatchKey, MutableMap<Long, ChatPlatformAdapter>>()
         @Volatile var stopRequested = false
     }
+
+    private data class QueuedInput(
+        val key: BatchKey,
+        val message: IncomingMessage,
+        val chat: ChatPlatformAdapter,
+    )
 
     companion object {
         private val log = LoggerFactory.getLogger("sidekick.session-messages-queue")

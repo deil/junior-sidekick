@@ -14,7 +14,9 @@ Slack can deliver more than one event for the same user message. A channel menti
 
 App mentions are always explicit turns. Plain message events are only allowed through when they are not Sidekick's own message and do not contain a Sidekick mention, because mentions are handled through the `app_mention` path.
 
-The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter` and submits them to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen at ingress before enqueueing. The queue groups admitted messages from one chat conversation into an `IncomingBatch`. During an active turn, pending input can join it through steering after a complete tool batch, without another participation decision. After the turn finishes, remaining queued messages become one next turn. Messages arriving after the final steering drain wait for that next batch.
+The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter` and submits them to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen at ingress before enqueueing. The queue groups admitted messages by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; remaining input after the last steering drain forms the next turn.
+
+Pending messages retain their existing SQLite batch keys and serialization. A legacy key becomes drainable when admitted input supplies its chat context. Enqueue order across those keys follows the SQLite row IDs. Startup does not replay pending rows.
 
 ## Session subscription
 
@@ -66,6 +68,8 @@ Direct messages use the Slack DM channel as the session:
 ```text
 ConversationId(dmChannelId, "")
 ```
+
+Unthreaded Slack assistant messages in the same DM share this session. When one starts a turn, its own `ts` supplies the Slack reply-thread target.
 
 ```text
 Root channel mention

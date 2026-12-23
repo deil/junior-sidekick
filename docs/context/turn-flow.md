@@ -6,7 +6,7 @@ type: Domain
 
 Sidekick processing is easiest to reason about as durable `Session` state plus a series of `Turn`s.
 
-A chat message can start a new session or continue an existing one. The queue drains messages for the same conversation into a batch. If admitted, the batch triggers one turn: record all inputs, decide participation once, run Koog when needed, deliver one reply, and record the outcome for every input.
+A chat message can start a new session or continue an existing one. Each resolved session UID has one queue consumer. It drains admitted input in enqueue order across the session's active legacy queue keys. Each batch triggers one turn: record all inputs, decide participation once, run Koog when needed, deliver one reply, and record the outcome for every input.
 
 ## Core model
 
@@ -159,7 +159,7 @@ Explicit skill invocation preprocessing runs on each live batch message before s
 
 The coordinator compacts prior context once. Recording locks the session, loads or creates `ConversationState`, optionally seeds Slack history, upserts every batch message and its files, and saves once. It returns a `RecordedTurn` containing the ordered messages and one `TurnContext`, with all current input IDs excluded from prior history.
 
-Seeded messages are context. The batch is current turn input. `lastMessageId` identifies its latest message.
+Seeded messages are context. The batch is current turn input, in enqueue order. `lastMessageId` still identifies the latest input by message timestamp, and persisted session history remains chronological.
 
 ### Turn participation
 
@@ -191,7 +191,9 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 ### Steering during execution
 
-After a complete tool batch, the strategy drains pending input through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; messages arriving after the final drain remain for the next turn.
+After a complete tool batch, the strategy drains pending input for the session through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; messages arriving after the final drain remain for the next turn.
+
+The first queued input sets the turn's reply and progress destination. Steering leaves that destination in place. Each input uses its original chat context for file ingestion and lifecycle reactions.
 
 `SteeringInbox.stopRequested()` is checked before starting a tool batch. After a batch finishes, `drain()` returns `SteeringInput.Messages` or `SteeringInput.StopRequested`. Stop takes precedence over queued input: the queue clears pending messages and ignores further input until the active handler exits. Tools already in the batch finish, but their results do not trigger another model request after Stop. A final model answer completes normally even if Stop was requested.
 

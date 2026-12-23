@@ -301,6 +301,29 @@ class SlackIngressRoutingTest {
     }
 
     @Test
+    fun `thread reply steers the active root mention without starting another turn`() {
+        val steering = SteeringScript()
+        SlackSubsystemHarness(dir) { _, _, _, inbox -> steering.runBatch(inbox) }
+            .use { slack ->
+                val root = "1700000025.000"
+                val reply = "1700000026.000"
+                slack.publishAppMention("C400", root, "<@USIDEKICK> start")
+                await(steering.turnStarted)
+
+                slack.publishMessage("C400", reply, "clarification", threadTs = root)
+                slack.awaitFifo()
+                steering.allowDrain.complete(Unit)
+                slack.awaitQueueIdle()
+
+                assertEquals(listOf(reply), steering.steeredIds)
+                val batch = slack.dispatched.single()
+                assertEquals(ConversationId("C400", root), batch.conversationId)
+                assertEquals(ChatConversationId("C400"), batch.chatConversationId)
+                assertEquals(listOf(root), batch.messages.map { it.id })
+            }
+    }
+
+    @Test
     fun `passive bare unsubscribe and don't reply during an active turn steer normally and keep the route`() {
         val steering = SteeringScript()
         SlackSubsystemHarness(dir) { _, _, _, inbox -> steering.runBatch(inbox) }

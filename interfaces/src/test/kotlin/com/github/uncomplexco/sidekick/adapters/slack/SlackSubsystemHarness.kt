@@ -316,12 +316,12 @@ internal class SlackSubsystemHarness(
 
         @Synchronized fun entries(): List<EnqueuedEntry> = recorded.toList()
 
-        override suspend fun append(key: BatchKey, message: IncomingMessage) {
+        override suspend fun append(key: BatchKey, message: IncomingMessage): Long {
             synchronized(this) { recorded += EnqueuedEntry(key, message) }
-            delegate.append(key, message)
+            return delegate.append(key, message)
         }
 
-        override suspend fun drain(key: BatchKey): List<IncomingMessage> = delegate.drain(key)
+        override suspend fun drain(keys: Set<BatchKey>) = delegate.drain(keys)
     }
 
     companion object {

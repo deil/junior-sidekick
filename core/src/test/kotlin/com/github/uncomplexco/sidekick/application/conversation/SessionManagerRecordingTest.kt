@@ -188,7 +188,7 @@ class SessionManagerRecordingTest {
             }
 
         @Test
-        fun `returns and persists batch in chronological order with latest message as target`() =
+        fun `returns turn input in enqueue order and persists chronological history`() =
             runBlocking {
                 // Arrange
                 val first = message("m1", 1)
@@ -199,7 +199,7 @@ class SessionManagerRecordingTest {
                 val turn = record(listOf(third, first, second))
 
                 // Assert
-                assertEquals(listOf("m1", "m2", "m3"), turn.messages.map { it.id })
+                assertEquals(listOf("m3", "m1", "m2"), turn.messages.map { it.id })
                 assertEquals(listOf("m1", "m2", "m3"), reload().messages.map { it.id })
                 assertEquals("m3", turn.context.lastMessageId)
             }

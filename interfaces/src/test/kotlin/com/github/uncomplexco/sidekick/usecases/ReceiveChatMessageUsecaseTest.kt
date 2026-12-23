@@ -373,6 +373,90 @@ class ReceiveChatMessageUsecaseTest {
         }
 
     @Test
+    fun `unthreaded assistant DM inputs share steering and the next turn replies through its first input`() =
+        runBlocking {
+            // Arrange
+            val started = CompletableDeferred<Unit>()
+            val allowDrain = CompletableDeferred<Unit>()
+            val activeIds = CompletableDeferred<List<String>>()
+            val finishFirst = CompletableDeferred<Unit>()
+            val nextIds = CompletableDeferred<List<String>>()
+            val turns =
+                listOf(
+                        AgentTurnExecutor { _, _, steering ->
+                            started.complete(Unit)
+                            allowDrain.await()
+                            activeIds.complete(
+                                checkNotNull(steering.drain()).messages.map { it.id }
+                            )
+                            finishFirst.await()
+                            completed("First answer")
+                        },
+                        AgentTurnExecutor { turn, _, _ ->
+                            nextIds.complete(turn.messages.map { it.id })
+                            completed("Next answer")
+                        },
+                    )
+                    .iterator()
+            val harness =
+                Harness(dir) { turn, chat, steer -> turns.next().execute(turn, chat, steer) }
+            val dm = ChatConversationId("D123")
+            val first =
+                StubChatAdapter(
+                    channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
+                )
+            val clarification = StubChatAdapter()
+            val nextFirst = StubChatAdapter()
+            val nextSecond = StubChatAdapter()
+
+            suspend fun receive(id: String, text: String, chat: ChatPlatformAdapter) =
+                harness.usecase.execute(
+                    ReceiveChatMessageUsecase.Command(
+                        dm,
+                        message(id, text, IncomingMessageType.ASSISTANT_MESSAGE),
+                        chat,
+                    )
+                )
+
+            withTimeout(10_000) {
+                val initial = receive("m1", "Start the work", first)
+                started.await()
+
+                // Act
+                val steered = receive("m2", "One clarification", clarification)
+                allowDrain.complete(Unit)
+                val active = activeIds.await()
+                val lateFirst = receive("m3", "Next request", nextFirst)
+                val lateSecond = receive("m4", "More details", nextSecond)
+                finishFirst.complete(Unit)
+                harness.joinTurns()
+
+                // Assert
+                val session = ConversationId("D123", "")
+                val enqueued = ReceiveChatMessageUsecase.Result.Enqueued(session)
+                assertEquals(
+                    listOf(enqueued, enqueued, enqueued, enqueued),
+                    listOf(initial, steered, lateFirst, lateSecond),
+                )
+                assertEquals(listOf("m1", "m2"), active)
+                assertEquals(listOf("m3", "m4"), nextIds.await())
+                assertEquals(listOf("First answer"), first.replies)
+                assertEquals(emptyList(), clarification.replies)
+                assertEquals(listOf("Next answer"), nextFirst.replies)
+                assertEquals(emptyList(), nextSecond.replies)
+                assertEquals(
+                    setOf("m1", "m2", "m3", "m4"),
+                    harness.store
+                        .load(session)
+                        .messages
+                        .filter { it.role == SessionMessageRole.USER && it.replied == true }
+                        .map { it.id }
+                        .toSet(),
+                )
+            }
+        }
+
+    @Test
     fun `explicit non-leading mention with unsubscribe text removes link and acknowledges`() =
         runBlocking {
             // Arrange

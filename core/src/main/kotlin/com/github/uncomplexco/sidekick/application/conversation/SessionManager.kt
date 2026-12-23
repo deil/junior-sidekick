@@ -48,11 +48,11 @@ class SessionManager(
         headless: Boolean = false,
     ): RecordedTurn =
         store.withSessionLock(conversationId) {
-            val orderedMessages = messages.sortedBy { it.createdAtMs }
+            val chronologicalMessages = messages.sortedBy { it.createdAtMs }
             val turnId = generateTurnId()
             val state = loadOrSeedState(conversationId, seedHistory, historyLoader)
             upsertFiles(state.files, files.map { it.toSessionFileRef() })
-            orderedMessages.forEach { upsertMessage(state.messages, it) }
+            chronologicalMessages.forEach { upsertMessage(state.messages, it) }
             store.save(conversationId, state)
 
             val virtualPaths = virtualPathsFactory.forConversation(conversationId)
@@ -64,7 +64,7 @@ class SessionManager(
                     history =
                         ConversationHistory(
                             compactions = state.compactions,
-                            messages = filterOutRecentMessages(state.messages, orderedMessages),
+                            messages = filterOutRecentMessages(state.messages, messages),
                             hasKoogMessages = state.koogMessages.isNotEmpty(),
                         ),
                     mcpServers = emptyList(),
@@ -75,12 +75,12 @@ class SessionManager(
                     TurnContext(
                         conversation = conversation,
                         turnId = turnId,
-                        lastMessageId = orderedMessages.last().id,
+                        lastMessageId = chronologicalMessages.last().id,
                         sessionFiles = state.files,
                         aiModelProfile = state.aiModel,
                         headless = headless,
                     ),
-                messages = orderedMessages,
+                messages = messages,
             )
         }
 
@@ -96,7 +96,7 @@ class SessionManager(
             upsertFiles(state.files, files.map { it.toSessionFileRef() })
             messages.forEach {
                 upsertMessage(state.messages, it)
-                upsertMessage(allMessages, it)
+                upsertMessage(allMessages, it, chronological = false)
             }
             store.save(conversationId, state)
 
@@ -104,7 +104,7 @@ class SessionManager(
                 messages = allMessages,
                 context =
                     turn.context.copy(
-                        lastMessageId = allMessages.last().id,
+                        lastMessageId = allMessages.asReversed().maxBy { it.createdAtMs }.id,
                         sessionFiles = state.files,
                         conversation =
                             turn.context.conversation.copy(
@@ -186,13 +186,14 @@ class SessionManager(
     private fun upsertMessage(
         messages: MutableList<SessionMessage>,
         message: SessionMessage,
+        chronological: Boolean = true,
     ) {
         val idx = messages.indexOfFirst { it.id == message.id }
         if (idx >= 0) {
             messages[idx] = message
         } else {
             messages += message
-            messages.sortBy { it.createdAtMs }
+            if (chronological) messages.sortBy { it.createdAtMs }
         }
     }
 

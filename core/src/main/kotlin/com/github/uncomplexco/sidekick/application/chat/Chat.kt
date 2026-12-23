@@ -173,4 +173,5 @@ data class PublishedMessage(
 data class IncomingBatch(
     val conversationId: ChatConversationId,
     val messages: List<IncomingMessage>,
+    val messageChats: Map<IncomingMessage, ChatPlatformAdapter> = emptyMap(),
 )
