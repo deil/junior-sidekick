@@ -7,6 +7,8 @@ import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.Skill
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillCatalog
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -118,7 +120,7 @@ class TurnCoordinatorTest {
                     },
                     StubSkillsCatalog(),
                     usersService(),
-                    projectsService(config),
+                    projectsService(),
                 )
             val chat = chat(replies, lifecycle, ingestedFiles = ingested)
 
@@ -156,7 +158,7 @@ class TurnCoordinatorTest {
                     },
                     StubSkillsCatalog(),
                     usersService(),
-                    projectsService(config),
+                    projectsService(),
                 )
             val chat = chat(replies, mutableListOf())
             coordinator.runIncoming(ChatConversationId("C123", "thread"), incoming(1), chat)
@@ -209,7 +211,7 @@ class TurnCoordinatorTest {
                         },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
 
                 coordinator.run(
@@ -255,7 +257,7 @@ class TurnCoordinatorTest {
                             },
                             StubSkillsCatalog(),
                             usersService(),
-                            projectsService(config),
+                            projectsService(),
                         )
                     val execution = async {
                         coordinator.runIncoming(
@@ -314,7 +316,7 @@ class TurnCoordinatorTest {
                     },
                     StubSkillsCatalog(),
                     usersService(),
-                    projectsService(config),
+                    projectsService(),
                 )
 
             // Act
@@ -347,7 +349,7 @@ class TurnCoordinatorTest {
                         AgentTurnExecutor { _, _, _ -> successfulResult() },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
                 val inbox =
                     object : SteeringInbox {
@@ -427,7 +429,7 @@ class TurnCoordinatorTest {
                         },
                         StubSkillsCatalog(reviewSkills()),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
                 val chat =
                     chat(
@@ -489,7 +491,7 @@ class TurnCoordinatorTest {
                         },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
 
                 // Act
@@ -544,7 +546,7 @@ class TurnCoordinatorTest {
                         },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
 
                 // Act
@@ -690,7 +692,7 @@ class TurnCoordinatorTest {
                     },
                     StubSkillsCatalog(),
                     usersService(),
-                    projectsService(config),
+                    projectsService(),
                 )
             val messages =
                 (1..2).map { index ->
@@ -747,7 +749,7 @@ class TurnCoordinatorTest {
                         },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
                 val messages =
                     (1..2).map { index ->
@@ -817,7 +819,7 @@ class TurnCoordinatorTest {
                     },
                     StubSkillsCatalog(),
                     usersService(),
-                    projectsService(config),
+                    projectsService(),
                 )
             val mention = incoming(if (unsubscribeLast) 1 else 2)
             val unsubscribe =
@@ -899,7 +901,7 @@ class TurnCoordinatorTest {
                         AgentTurnExecutor { _, _, _ -> error("Skipped batch must not execute") },
                         StubSkillsCatalog(),
                         usersService(),
-                        projectsService(config),
+                        projectsService(),
                     )
 
                 // Act
@@ -958,7 +960,7 @@ class TurnCoordinatorTest {
                             },
                             StubSkillsCatalog(),
                             usersService(),
-                            projectsService(config),
+                            projectsService(),
                         )
                     SidekickCoroutineScope().use { scope ->
                         val queue = testQueue(scope, coordinator)
@@ -1021,7 +1023,7 @@ class TurnCoordinatorTest {
                             },
                             StubSkillsCatalog(),
                             usersService(),
-                            projectsService(config),
+                            projectsService(),
                         )
                     val chat =
                         chat(
@@ -1101,7 +1103,7 @@ class TurnCoordinatorTest {
                     },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
-                projects = projectsService(config),
+                projects = projectsService(),
             )
         val automation = testAutomation()
         val first = ConversationId("C123", "scheduled_32_first")
@@ -1161,7 +1163,7 @@ class TurnCoordinatorTest {
                     },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
-                projects = projectsService(config),
+                projects = projectsService(),
             )
         val chat = chat(replies, lifecycle, statusLines)
         val message =
@@ -1224,11 +1226,15 @@ class TurnCoordinatorTest {
                     },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
-                projects = projectsService(config),
+                projects = projectsService(),
             )
         val chat =
             object : ChatPlatformAdapter {
                 override val botUsername = "USIDEKICK"
+
+                override suspend fun loadChannelDetails(channelId: String) =
+                    ChatChannelDetails(ChannelVisibility.PRIVATE)
+
                 private val output =
                     object : TurnLifecycle, ResponseDelivery {
                         override fun begin() = Unit
@@ -1312,7 +1318,7 @@ class TurnCoordinatorTest {
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
-                projects = projectsService(config),
+                projects = projectsService(),
             )
         val message =
             IncomingMessage(
@@ -1350,7 +1356,7 @@ class TurnCoordinatorTest {
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
                 users = usersService(),
-                projects = projectsService(config),
+                projects = projectsService(),
             )
         val message =
             IncomingMessage(
@@ -1410,6 +1416,10 @@ class TurnCoordinatorTest {
     ): ChatPlatformAdapter =
         object : ChatPlatformAdapter {
             override val botUsername = "USIDEKICK"
+
+            override suspend fun loadChannelDetails(channelId: String) =
+                ChatChannelDetails(ChannelVisibility.PRIVATE)
+
             private val output =
                 object : TurnLifecycle, ResponseDelivery {
                     override fun begin() = Unit

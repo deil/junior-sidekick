@@ -13,6 +13,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
+import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.SubagentProgress
 import com.github.uncomplexco.sidekick.application.chat.TodoProgress
@@ -60,6 +61,7 @@ class SlackChatPlatformAdapter(
     private val historyLoader: suspend (ConversationId) -> List<ChatMessage>,
     private val fileIngestor: SlackFileIngestor,
     scope: SidekickCoroutineScope,
+    override val slackApiClient: SlackApiClient,
     renderer: ChatUiRenderer = ChatUiRenderer(),
 ) : SlackBackedChatPlatformAdapter {
     override val botUsername: String = ctx.botUserId
@@ -71,10 +73,10 @@ class SlackChatPlatformAdapter(
         historyLoader(conversationId)
 
     override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
-        loadSlackUserDetails(ctx.client(), chatId)
+        loadSlackUserDetails(slackApiClient, chatId)
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
-        loadSlackChannelDetails(ctx.client(), channelId)
+        loadSlackChannelDetails(slackApiClient, channelId)
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
@@ -348,6 +350,7 @@ fun slackChatPlatformAdapter(
     currentMessageTs: String,
     fileIngestor: SlackFileIngestor,
     scope: SidekickCoroutineScope,
+    slackApiClient: SlackApiClient,
     renderer: ChatUiRenderer = ChatUiRenderer(),
 ): SlackChatPlatformAdapter =
     SlackChatPlatformAdapter(
@@ -355,13 +358,21 @@ fun slackChatPlatformAdapter(
         threadId = threadId,
         historyLoader = { sessionId ->
             if (threadId.isStarted) {
-                loadThreadHistory(ctx, threadId.threadTs, currentMessageTs, sessionId, fileIngestor)
+                loadThreadHistory(
+                    ctx,
+                    threadId.threadTs,
+                    currentMessageTs,
+                    sessionId,
+                    fileIngestor,
+                    slackApiClient,
+                )
             } else {
                 emptyList()
             }
         },
         fileIngestor = fileIngestor,
         scope = scope,
+        slackApiClient = slackApiClient,
         renderer = renderer,
     )
 

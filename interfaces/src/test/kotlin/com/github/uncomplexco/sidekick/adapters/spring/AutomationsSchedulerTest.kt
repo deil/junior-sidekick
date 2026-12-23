@@ -1,6 +1,8 @@
 package com.github.uncomplexco.sidekick.adapters.spring
 
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
+import com.github.uncomplexco.sidekick.application.core.CreateAutomation
+import com.github.uncomplexco.sidekick.application.core.scheduledTrigger
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.ports.AutomationDispatcher
 import com.github.uncomplexco.sidekick.testing.AutomationFixture
@@ -18,14 +20,14 @@ class AutomationsSchedulerTest {
     @TempDir lateinit var dir: Path
 
     @Test
-    fun `imports claims and dispatches a legacy automation due in current minute`() {
+    fun `claims and dispatches a SQLite automation due in current minute`() {
         // Arrange
         val fixture = automationFixture(dir)
-        fixture.writeLegacy(
-            "C123",
-            """{"id":7,"name":"hourly","schedule":"* * * * *","timezone":"UTC","prompt":"report"}""",
-            12,
-        )
+        val created =
+            fixture.service.create(
+                "C123",
+                CreateAutomation("hourly", null, "report", scheduledTrigger("* * * * *", "UTC")),
+            )
         val dispatched = mutableListOf<AutomationRun>()
         val dispatcher = AutomationDispatcher { dispatched.add(it) }
         val provider =
@@ -45,7 +47,7 @@ class AutomationsSchedulerTest {
         val stored = AutomationFixture(fixture.config).repository.load(fixture.projectId).single()
         assertEquals(fixture.projectId, dispatched.single().project.id)
         assertEquals(stored, dispatched.single().automation)
-        assertEquals(7, stored.uid)
+        assertEquals(created.id, stored.id)
         assertNotNull(stored.lastRunAt)
     }
 }

@@ -2,7 +2,6 @@ package com.github.uncomplexco.sidekick.application.core
 
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import com.github.uncomplexco.sidekick.ports.AutomationsRepository
-import com.github.uncomplexco.sidekick.ports.LegacyAutomationsReader
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -59,48 +58,17 @@ data class UpdateAutomation(
 }
 
 @Component
-class AutomationImporter(
-    private val automations: AutomationsRepository,
-    private val legacy: LegacyAutomationsReader,
-    private val projects: Projects,
-    private val clock: Clock = Clock.systemUTC(),
-) {
-    fun importProject(projectUid: String): Project {
-        val project = projects.getByUid(projectUid)
-        val projectId = requireNotNull(project.id)
-        val imported =
-            automations.inProjectTransaction(projectId) {
-                if (automations.isImported(projectId)) return@inProjectTransaction false
-
-                val snapshot = legacy.load(projectUid)
-                val now = clock.instant()
-                automations.initialize(projectId, snapshot.lastAllocatedUid)
-                snapshot.automations.forEach {
-                    automations.insert(projectId, it.uid, it.command, now, it.lastRunAt)
-                }
-                true
-            }
-        if (imported)
-            Loggers.AUTOMATIONS.info("Imported automations into SQLite for project {}", projectId)
-        return project
-    }
-}
-
-@Component
 class AutomationService(
     private val automations: AutomationsRepository,
-    private val legacy: LegacyAutomationsReader,
-    private val importer: AutomationImporter,
     private val projects: Projects,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     fun list(projectUid: String): List<Automation> {
-        val project = importer.importProject(projectUid)
-        return automations.load(requireNotNull(project.id)).sortedBy { it.name.lowercase() }
+        return automations.load(projectId(projectUid)).sortedBy { it.name.lowercase() }
     }
 
     fun create(projectUid: String, command: CreateAutomation): Automation {
-        val projectId = requireNotNull(importer.importProject(projectUid).id)
+        val projectId = projectId(projectUid)
         return automations.inProjectTransaction(projectId) {
             val existing = automations.load(projectId)
             val normalized =
@@ -133,7 +101,7 @@ class AutomationService(
     }
 
     fun update(projectUid: String, uid: Int, command: UpdateAutomation): Automation {
-        val projectId = requireNotNull(importer.importProject(projectUid).id)
+        val projectId = projectId(projectUid)
         return automations.inProjectTransaction(projectId) {
             require(command.hasChanges()) { "At least one automation field must be changed." }
             val existing = automations.load(projectId)
@@ -166,7 +134,7 @@ class AutomationService(
     }
 
     fun delete(projectUid: String, uid: Int): Automation {
-        val projectId = requireNotNull(importer.importProject(projectUid).id)
+        val projectId = projectId(projectUid)
         return automations.inProjectTransaction(projectId) {
             val removed =
                 automations.load(projectId).find { it.uid == uid }
@@ -178,27 +146,31 @@ class AutomationService(
     }
 
     fun claimDueRuns(now: Instant): List<AutomationRun> =
-        (automations.projectIds().map { projects.getById(it).uid } + legacy.projectUids())
-            .distinct()
-            .sorted()
-            .flatMap { projectUid ->
-                val project = importer.importProject(projectUid)
-                automations.inProjectTransaction(requireNotNull(project.id)) {
+        automations
+            .projectIds()
+            .map(projects::getById)
+            .sortedBy { it.uid }
+            .flatMap { project ->
+                val projectId = requireNotNull(project.id)
+                automations.inProjectTransaction(projectId) {
                     automations
-                        .load(requireNotNull(project.id))
+                        .load(projectId)
                         .filter { it.isDue(now) }
                         .map {
                             val claimed = it.copy(lastRunAt = now, updatedAt = now)
                             automations.update(claimed)
                             Loggers.AUTOMATIONS.info(
                                 "Claimed automation: project={} uid={}",
-                                projectUid,
+                                project.uid,
                                 it.uid,
                             )
                             AutomationRun(project, claimed)
                         }
                 }
             }
+
+    private fun projectId(projectUid: String): Long =
+        requireNotNull(projects.getByUid(projectUid).id)
 
     private fun requireUniqueName(existing: List<Automation>, name: String) {
         require(existing.none { it.name.lowercase() == name.lowercase() }) {

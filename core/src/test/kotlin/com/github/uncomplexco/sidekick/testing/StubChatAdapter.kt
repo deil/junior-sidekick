@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentSteering
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -36,8 +37,10 @@ import org.mockito.Mockito.mock
 
 class StubChatAdapter(
     private val profiles: Map<String, ChatUserDetails> = emptyMap(),
-    private val channels: Map<String, ChatChannelDetails> = emptyMap(),
+    private val channels: Map<String, ChatChannelDetails> =
+        mapOf("C123" to ChatChannelDetails(ChannelVisibility.PRIVATE)),
     private val history: List<ChatMessage> = emptyList(),
+    private val channelLookup: (String) -> ChatChannelDetails? = { channels[it] },
 ) : ChatPlatformAdapter {
     val requestedUsers = mutableListOf<String>()
     val replies = mutableListOf<String>()
@@ -86,7 +89,7 @@ class StubChatAdapter(
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? {
         requestedProjects += channelId
-        return channels[channelId]
+        return channelLookup(channelId)
     }
 }
 
@@ -98,11 +101,11 @@ fun userInteractionCoordinator(
     duringExecution: suspend (AgentSteering) -> Unit = {},
 ): TurnCoordinator {
     config.botUsername = "UBOT"
-    val projectService = Projects(projects, config, ChatPlatform.SLACK)
+    val projectService = Projects(projects, ChatPlatform.SLACK)
     val sessions =
         SessionManager(
             FilesystemConversationStateStore(config, ChatPlatform.SLACK),
-            virtualPathsFactory(config, ChatPlatform.SLACK, projectService),
+            virtualPathsFactory(config, ChatPlatform.SLACK),
             SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
             ProjectContexts(),
         )

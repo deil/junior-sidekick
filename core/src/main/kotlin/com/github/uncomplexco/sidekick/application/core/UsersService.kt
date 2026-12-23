@@ -1,7 +1,7 @@
 package com.github.uncomplexco.sidekick.application.core
 
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.ports.UsersRepository
 import java.time.Clock
 import org.slf4j.LoggerFactory
@@ -14,57 +14,54 @@ class UsersService(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    suspend fun record(messages: List<IncomingMessage>, chat: ChatPlatformAdapter) {
-        for (message in messages) {
-            val chatId = message.sender.username
-            val now = clock.instant()
+    suspend fun record(author: MessageAuthor, chat: ChatPlatformAdapter) {
+        val chatId = author.username
+        val now = clock.instant()
 
-            val existing = users.findByChatId(chatId)
-            if (existing != null) {
-                val details =
-                    if (existing.isMissingChatMetadata) chat.loadUserDetails(chatId) else null
-                if (details != null) {
-                    users.updateChatDetails(
-                        chatId,
-                        existing.copy(
-                            lastSeenAt = now,
-                            chatWorkspaceId = details.workspaceId ?: existing.chatWorkspaceId,
-                            isBot = details.isBot ?: existing.isBot,
-                            isGuest = details.isGuest ?: existing.isGuest,
-                            chatDetailsUpdatedAt = clock.instant(),
-                        ),
-                    )
-                } else {
-                    users.updateLastSeenByChatId(chatId, now)
-                }
-                continue
-            }
-
-            val details = chat.loadUserDetails(chatId) ?: continue
-            val user =
-                User(
-                    name = details.name,
-                    email = details.email,
-                    idpId = null,
-                    chatId = chatId,
-                    createdAt = now,
-                    lastSeenAt = now,
-                    chatWorkspaceId = details.workspaceId,
-                    isBot = details.isBot,
-                    isGuest = details.isGuest,
-                    chatDetailsUpdatedAt = now,
+        val existing = users.findByChatId(chatId)
+        if (existing != null) {
+            val details = if (existing.isMissingChatMetadata) chat.loadUserDetails(chatId) else null
+            if (details != null) {
+                users.updateChatDetails(
+                    chatId,
+                    existing.copy(
+                        lastSeenAt = now,
+                        chatWorkspaceId = details.workspaceId ?: existing.chatWorkspaceId,
+                        isBot = details.isBot ?: existing.isBot,
+                        isGuest = details.isGuest ?: existing.isGuest,
+                        chatDetailsUpdatedAt = clock.instant(),
+                    ),
                 )
-            val email = details.email
-            if (email != null && users.findByEmail(email) != null) {
-                users.linkChatId(email, user)
-
-                log.info("Linked chat identity and recorded interaction chatId={}", chatId)
-                continue
+            } else {
+                users.updateLastSeenByChatId(chatId, now)
             }
-
-            users.add(user)
-
-            log.info("Provisioned chat user chatId={}", chatId)
+            return
         }
+
+        val details = chat.loadUserDetails(chatId) ?: return
+        val user =
+            User(
+                name = details.name,
+                email = details.email,
+                idpId = null,
+                chatId = chatId,
+                createdAt = now,
+                lastSeenAt = now,
+                chatWorkspaceId = details.workspaceId,
+                isBot = details.isBot,
+                isGuest = details.isGuest,
+                chatDetailsUpdatedAt = now,
+            )
+        val email = details.email
+        if (email != null && users.findByEmail(email) != null) {
+            users.linkChatId(email, user)
+
+            log.info("Linked chat identity and recorded interaction chatId={}", chatId)
+            return
+        }
+
+        users.add(user)
+
+        log.info("Provisioned chat user chatId={}", chatId)
     }
 }

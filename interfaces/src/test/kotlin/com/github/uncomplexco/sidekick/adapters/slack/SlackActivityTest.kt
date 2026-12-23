@@ -248,7 +248,7 @@ class SlackActivityTest {
                 },
                 StubSkillsCatalog(),
                 usersService(),
-                projectsService(config),
+                projectsService(),
             )
         private val queue =
             IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
@@ -288,6 +288,7 @@ class SlackActivityTest {
                     { emptyList() },
                     fileIngestor,
                     scope,
+                    SlackApiClientImpl().forClient { context.client() },
                 ),
             )
         }

@@ -50,7 +50,9 @@ enum class ChannelVisibility {
     DIRECT_MESSAGE,
 }
 
-interface SlackBackedChatPlatformAdapter : ChatPlatformAdapter
+interface SlackBackedChatPlatformAdapter : ChatPlatformAdapter {
+    val slackApiClient: SlackApiClient
+}
 
 interface DiscordBackedChatPlatformAdapter : ChatPlatformAdapter {
     suspend fun loadChannelHistory(

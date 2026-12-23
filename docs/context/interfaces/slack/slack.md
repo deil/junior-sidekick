@@ -110,7 +110,7 @@ Enable the bot event subscription and agent scopes described in [Set up Slack](.
 
 `SlackChannelTools.slackChannelsList` lists Slack public/private channels visible to Sidekick via `conversations.list`.
 
-When a Slack channel/thread session reaches its first Koog turn, Sidekick looks up the current Slack channel with `conversations.info` and may render `name`, `topic.value`, and `purpose.value` as turn runtime context. `purpose.value` is treated as the channel description. Direct messages and multi-person direct messages are skipped; lookup failures silently omit metadata.
+When an admitted message has no SQLite Project for its channel, Sidekick uses `conversations.info` to discover it. This includes DMs and multi-person DMs. If the lookup fails, the turn stops before creating a session or subscription. An existing Project does not trigger a lookup.
 
 When `query` is blank or omitted, it returns the current page of channels; otherwise it filters the fetched page by normalized channel name, ignoring case and a leading `#`.
 

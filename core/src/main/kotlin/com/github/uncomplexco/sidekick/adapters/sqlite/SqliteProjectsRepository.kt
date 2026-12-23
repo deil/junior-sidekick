@@ -9,19 +9,9 @@ import java.time.Instant
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
-import org.springframework.transaction.support.TransactionTemplate
 
 @Repository
-class SqliteProjectsRepository(
-    private val sidekickJdbcClient: JdbcClient,
-    private val sidekickTransactions: TransactionTemplate,
-) : ProjectsRepository {
-    override fun isEmpty(): Boolean =
-        sidekickJdbcClient
-            .sql("SELECT NOT EXISTS (SELECT 1 FROM projects)")
-            .query(Boolean::class.java)
-            .single()
-
+class SqliteProjectsRepository(private val sidekickJdbcClient: JdbcClient) : ProjectsRepository {
     override fun findByUid(uid: String): Project? = find("uid", uid)
 
     override fun findById(id: Long): Project? = find("id", id)
@@ -95,36 +85,4 @@ class SqliteProjectsRepository(
             .param("is_shared", project.isShared)
             .param("channel_details_updated_at", project.channelDetailsUpdatedAt?.toString())
             .update() == 1
-
-    override fun seedIfEmpty(projects: List<Project>): Boolean =
-        sidekickTransactions.execute {
-            if (!isEmpty()) return@execute false
-
-            projects.forEach { project ->
-                check(addIfAbsent(project)) { "Conflicting project in seed: ${project.uid}" }
-            }
-
-            true
-        } == true
-
-    override fun updateChannelDetails(project: Project) {
-        sidekickJdbcClient
-            .sql(
-                """
-                UPDATE projects SET name = :name, type = :type, channel_kind = :channel_kind,
-                    is_shared = :is_shared, channel_details_updated_at = :channel_details_updated_at,
-                    chat_workspace_id = :chat_workspace_id
-                WHERE uid = :uid
-                """
-                    .trimIndent()
-            )
-            .param("uid", project.uid)
-            .param("name", project.name)
-            .param("type", project.type.name.lowercase())
-            .param("chat_workspace_id", project.chatWorkspaceId)
-            .param("channel_kind", project.channelKind?.name?.lowercase())
-            .param("is_shared", project.isShared)
-            .param("channel_details_updated_at", project.channelDetailsUpdatedAt?.toString())
-            .update()
-    }
 }

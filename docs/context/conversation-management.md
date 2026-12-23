@@ -134,11 +134,11 @@ When seeding runs, Slack thread replies are loaded, the current triggering messa
 
 The live batch is recorded through the normal turn path, replacing any seeded copies with matching IDs. Every current batch message is excluded from prior history in the turn context. Seeded messages become context; live batch messages become current turn input.
 
-## Channel metadata in prompt context
+## Project discovery
 
-For the first Koog turn in a Slack channel/thread session, Sidekick may include Slack channel metadata in the turn runtime context: channel name, channel topic, and channel description. This follows the same first-turn-only rule as the existing Slack `channel_id` and `thread_ts` runtime context; once Koog history exists, channel metadata is not repeated.
+After admitting an incoming batch, Sidekick looks up the channel's Project in SQLite. An existing row is authoritative even if the session has no history. If the row is absent, Sidekick asks the chat adapter for channel details and registers the Project before starting or subscribing a session.
 
-Slack channel metadata is turn-local prompt context, not persisted session state. Lookup failures, missing Slack scopes, rate limits, empty values, DMs, and multi-person DMs silently omit the metadata.
+If discovery fails, the turn does not run or create a session or subscription. Another incoming message can retry. Legacy history and workspace directories do not register Projects.
 
 ## Persisted history
 

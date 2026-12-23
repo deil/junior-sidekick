@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
@@ -12,6 +13,7 @@ internal suspend fun loadThreadHistory(
     currentTs: String?,
     conversationId: ConversationId,
     fileIngestor: SlackFileIngestor,
+    slackApiClient: SlackApiClient,
 ): List<ChatMessage> {
     val response =
         ctx.client().conversationsReplies { req ->
@@ -47,7 +49,7 @@ internal suspend fun loadThreadHistory(
                         username = it.user ?: it.botId,
                         fullName = it.botProfile?.name ?: it.username ?: it.botId,
                     )
-                else -> toMessageAuthor(it.user, ctx)
+                else -> toMessageAuthor(it.user, slackApiClient)
             }
 
         return@mapNotNull ChatMessage(

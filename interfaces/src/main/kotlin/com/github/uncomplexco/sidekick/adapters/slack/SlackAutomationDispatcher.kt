@@ -21,22 +21,26 @@ import org.springframework.stereotype.Component
 @ConditionalOnExpression(
     $$"'${adapters.slack.bot.token:}' != '' and '${adapters.slack.bot.signing-secret:}' != ''"
 )
-class SlackAutomationDispatcher(
+class SlackAutomationDispatcher
+internal constructor(
     private val app: App,
     private val agentConfig: AgentConfig,
     private val runAutomation: RunAutomationUsecase,
     private val scope: SidekickCoroutineScope,
+    private val slackLookups: SlackApiClientImpl,
     private val renderer: ChatUiRenderer,
 ) : AutomationDispatcher {
     override suspend fun dispatch(run: AutomationRun) {
+        val client = app.client()
         runAutomation.run(
             run = run,
             chat =
                 AutomationSlackChatPlatformAdapter(
-                    app.client(),
+                    client,
                     run.project.externalRefId,
                     agentConfig.botUsername!!,
                     scope,
+                    slackLookups.forClient { client },
                     renderer,
                 ),
         )

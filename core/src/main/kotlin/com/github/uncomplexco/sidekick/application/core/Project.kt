@@ -16,10 +16,7 @@ data class Project(
     val isShared: Boolean? = null,
     val channelDetailsUpdatedAt: Instant? = null,
     val chatWorkspaceId: String? = null,
-) {
-    val isMissingChatMetadata: Boolean
-        get() = chatWorkspaceId == null || channelKind == null || isShared == null
-}
+)
 
 enum class ProjectType {
     PUBLIC,

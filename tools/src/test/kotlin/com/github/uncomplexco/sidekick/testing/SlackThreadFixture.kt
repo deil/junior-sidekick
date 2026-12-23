@@ -4,7 +4,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.tools.slack.SlackHistoryTools
-import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import com.slack.api.RequestConfigurator
 import com.slack.api.methods.MethodsClient
 import com.slack.api.methods.request.conversations.ConversationsHistoryRequest
@@ -42,21 +41,6 @@ class SlackThreadFixture(root: Path) {
                 }
         }
     var join = ConversationsJoinResponse().apply { isOk = true }
-    private val projects =
-        object : ProjectsRepository by NoOpProjectsRepository() {
-            override fun findByUid(uid: String): Project? = storedProjects[uid]
-
-            override fun findByName(
-                adapter: ChatPlatform,
-                workspaceId: String,
-                name: String,
-            ): List<Project> =
-                storedProjects.values.filter {
-                    it.adapter == adapter &&
-                        it.chatWorkspaceId == workspaceId &&
-                        it.name.equals(name, ignoreCase = true)
-                }
-        }
     private val client =
         Proxy.newProxyInstance(
             MethodsClient::class.java.classLoader,
@@ -89,7 +73,12 @@ class SlackThreadFixture(root: Path) {
                 else -> error("Unexpected Slack call: ${method.name}")
             }
         } as MethodsClient
-    val tools = SlackHistoryTools(client, ToolCatalogFixture(root).execution().turn, projects)
+    val tools =
+        SlackHistoryTools(
+            client,
+            ToolCatalogFixture(root).execution().turn,
+            InMemoryProjectsRepository(storedProjects),
+        )
 
     init {
         storeChannel("C123", "general")

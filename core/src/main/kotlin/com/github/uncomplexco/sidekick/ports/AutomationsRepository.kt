@@ -7,10 +7,6 @@ import java.time.Instant
 interface AutomationsRepository {
     fun projectIds(): List<Long>
 
-    fun isImported(projectId: Long): Boolean
-
-    fun initialize(projectId: Long, lastAllocatedUid: Int)
-
     fun allocateUid(projectId: Long): Int
 
     fun load(projectId: Long): List<Automation>
@@ -20,7 +16,6 @@ interface AutomationsRepository {
         uid: Int,
         command: CreateAutomation,
         now: Instant,
-        lastRunAt: Instant? = null,
     ): Automation
 
     fun update(automation: Automation)

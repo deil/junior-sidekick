@@ -93,7 +93,7 @@ class AutomationProjectReferenceTest {
             listed,
         )
         assertEquals("Project name", migrated.projects.getById(41L).name)
-        assertTrue(migrated.repository.isImported(migrated.otherProjectId))
+        assertEquals(20, migrated.committedAutomationSequence(migrated.otherProjectId))
         assertTrue(migrated.service.list("C456").isEmpty())
         assertEquals(80L, migrated.service.list("C789").single().id)
         assertEquals(

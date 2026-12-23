@@ -116,11 +116,13 @@ class DefaultAgentToolCatalog(
                 if (chat is DiscordBackedChatPlatformAdapter) discordTools(chat) else emptyList()
             },
             ToolRegistration("slack-read", ToolAccess.SHARED) {
-                if (it.chat is SlackBackedChatPlatformAdapter) {
+                val chat = it.chat
+                if (chat is SlackBackedChatPlatformAdapter) {
                     SlackChannelTools(sharedContext.slackClient).asTools() +
                         SlackHistoryTools(sharedContext.slackClient, it.turn, projects)
                             .asLlmTools() +
-                        SlackUserTools(sharedContext.slackClient).asLlmTools() +
+                        SlackUserTools(sharedContext.slackClient, chat.slackApiClient)
+                            .asLlmTools() +
                         SlackFileTools(
                                 it.turn,
                                 workspaceFilesystemFactory.create(

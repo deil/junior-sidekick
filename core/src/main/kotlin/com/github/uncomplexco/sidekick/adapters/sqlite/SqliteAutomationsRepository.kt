@@ -38,37 +38,17 @@ class SqliteAutomationsRepository(
 
     override fun projectIds(): List<Long> =
         sidekickJdbcClient
-            .sql("SELECT project_id FROM automation_projects ORDER BY project_id")
+            .sql("SELECT DISTINCT project_id FROM automations")
             .query { row, _ -> row.getLong("project_id") }
             .list()
-
-    override fun isImported(projectId: Long): Boolean =
-        sidekickJdbcClient
-            .sql("SELECT EXISTS (SELECT 1 FROM automation_projects WHERE project_id = :project_id)")
-            .param("project_id", projectId)
-            .query(Boolean::class.java)
-            .single()
-
-    override fun initialize(projectId: Long, lastAllocatedUid: Int) {
-        sidekickJdbcClient
-            .sql(
-                """
-                INSERT INTO automation_projects (project_id, last_allocated_uid)
-                VALUES (:project_id, :last_allocated_uid)
-                """
-                    .trimIndent()
-            )
-            .param("project_id", projectId)
-            .param("last_allocated_uid", lastAllocatedUid)
-            .update()
-    }
 
     override fun allocateUid(projectId: Long): Int =
         sidekickJdbcClient
             .sql(
                 """
-                UPDATE automation_projects SET last_allocated_uid = last_allocated_uid + 1
-                WHERE project_id = :project_id
+                INSERT INTO automation_projects (project_id, last_allocated_uid)
+                VALUES (:project_id, 1)
+                ON CONFLICT (project_id) DO UPDATE SET last_allocated_uid = last_allocated_uid + 1
                 RETURNING last_allocated_uid
                 """
                     .trimIndent()
@@ -89,15 +69,14 @@ class SqliteAutomationsRepository(
         uid: Int,
         command: CreateAutomation,
         now: Instant,
-        lastRunAt: Instant?,
     ): Automation =
         sidekickJdbcClient
             .sql(
                 """
                 INSERT INTO automations (project_id, uid, name, name_key, description, instructions,
-                    trigger, is_enabled, last_run_at, created_at, updated_at)
+                    trigger, is_enabled, created_at, updated_at)
                 VALUES (:project_id, :uid, :name, :name_key, :description, :instructions,
-                    :trigger, :is_enabled, :last_run_at, :created_at, :updated_at)
+                    :trigger, :is_enabled, :created_at, :updated_at)
                 RETURNING *
                 """
                     .trimIndent()
@@ -110,7 +89,6 @@ class SqliteAutomationsRepository(
             .param("instructions", command.instructions)
             .param("trigger", command.trigger.toString())
             .param("is_enabled", command.enabled)
-            .param("last_run_at", lastRunAt?.toString())
             .param("created_at", now.toString())
             .param("updated_at", now.toString())
             .query(mapper)

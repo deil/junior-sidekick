@@ -4,6 +4,7 @@ import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
@@ -51,6 +52,8 @@ internal class DiscordChatPlatformAdapter(
     sendCard: suspend (JsonObject) -> DiscordSentMessage = {
         error("Card delivery is not configured")
     },
+    private val projectChannelId: String,
+    private val projectChannelDetails: ChatChannelDetails,
 ) : DiscordBackedChatPlatformAdapter {
     private val output =
         DiscordTurnOutput(
@@ -70,6 +73,11 @@ internal class DiscordChatPlatformAdapter(
         emptyList()
 
     override suspend fun loadUserDetails(chatId: String): ChatUserDetails? = null
+
+    override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
+        projectChannelDetails.takeIf {
+            channelId == projectChannelId
+        }
 
     override suspend fun loadChannelHistory(
         limit: Int,

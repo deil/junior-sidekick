@@ -50,30 +50,15 @@ The orchestrator exposes these tools on Slack-backed turns, including automation
 
 Global `id`, local `uid`, timestamps, and `last_run_at` cannot be changed by users. There are no separate manual-run, get, pause, or resume tools. Subagents do not receive automation-management tools.
 
-## Persistence and legacy import
+## Persistence
 
-**SQLite is the only write destination.** Spring JDBC repositories own SQL and row mapping; repository ports live in `ports/`, and models and services in `application/core/`.
+**SQLite is the source of truth.** Spring JDBC repositories own SQL and row mapping; repository ports live in `ports/`, and models and services in `application/core/`.
 
 `automations` stores the model, with JSON `trigger`, a global `id` primary key, a required integer `project_id` referencing `projects.id`, and unique `(project_id, uid)` and `(project_id, name_key)` pairs.
 
-`automation_projects` uses `project_id` referencing `projects.id` as its primary key and stores the project's last allocated local UID. Its presence also marks SQLite as authoritative, including when the project's automation list is empty. Deleting all automations does not delete this row or reset the sequence.
+`automation_projects` uses `project_id` referencing `projects.id` as its primary key and stores the project's last allocated local UID. Creating an automation allocates its UID and inserts the automation in the same transaction. The first successful creation starts the sequence at 1. Deleting all automations preserves the sequence. Listing and scheduler scans do not initialize it.
 
-**`AutomationImporter.importProject(projectUid)` is the shared, idempotent import routine.** It runs inside a project transaction before management reads, mutations, and scheduled due-run evaluation. If the project marker already exists, it does not read legacy files.
-
-Otherwise it loads the legacy snapshot from:
-
-```text
-<agent.state-directory>/slack/channels/<project-uid>/jobs.jsonl
-<agent.state-directory>/slack/channels/<project-uid>/jobs-sequence
-```
-
-Import resolves the legacy directory's project UID to an existing Project and stores only its numeric primary key in relational references. Import does not create Projects. Scheduled dispatch uses the Project's external channel identifier; session storage uses its UID.
-
-The importer preserves all records and the allocation high-water mark. Legacy `id` becomes `uid`; SQLite allocates a global `id`. Legacy `prompt` becomes `instructions`, and `schedule`/`timezone` become a `scheduled` trigger. `enabled` and `last_run_at` survive unchanged. Both creation and update timestamps are set to the import time.
-
-The marker, sequence, and imported rows commit together. Failure leaves the project eligible for another import attempt. Legacy files are read-only and remain untouched. An empty source still creates an authoritative SQLite project marker.
-
-The scheduler discovers projects from both SQLite and legacy directories, including legacy sequence-only directories. It imports each project before checking which scheduled automations are due, even if no automation is due in that scan. Listing also imports, so callers always receive persisted global IDs and timestamps.
+The scheduler reads projects with automations in SQLite. Scheduled dispatch uses the Project's external channel identifier; session storage uses its UID. Filesystem jobs are ignored.
 
 ## Scheduled execution
 
@@ -97,11 +82,11 @@ There is no dedicated run-history store, job-specific timeout, or run-status API
 
 ```text
 conversation -> AutomationTools -> AutomationService
-             -> AutomationImporter -> AutomationsRepository
+             -> AutomationsRepository
 
 minute tick -> AutomationService.claimDueRuns
-            -> AutomationImporter -> persisted claim
+            -> persisted claim
             -> RunAutomationUsecase -> fresh Session -> agent Turn -> root reply
 ```
 
-`core` owns models, services, import, ports, and SQLite/legacy-file adapters. `tools` owns management tools and registration. `interfaces` owns the Spring scheduler, run use case, and Slack dispatch/delivery.
+`core` owns models, services, ports, and SQLite adapters. `tools` owns management tools and registration. `interfaces` owns the Spring scheduler, run use case, and Slack dispatch/delivery.

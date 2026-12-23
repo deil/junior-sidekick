@@ -57,7 +57,7 @@ internal fun slackStopHandler(
 @ConditionalOnExpression(
     $$"'${adapters.slack.bot.token:}' != '' and '${adapters.slack.bot.signing-secret:}' != ''"
 )
-class SlackAppFactory {
+internal class SlackAppFactory {
     @Bean
     fun slackApp(
         agentConfig: AgentConfig,
@@ -69,19 +69,14 @@ class SlackAppFactory {
         slackFileIngestor: SlackFileIngestor,
         scope: SidekickCoroutineScope,
         incomingMessages: IncomingMessageQueue,
+        slackLookups: SlackApiClientImpl,
         renderer: ChatUiRenderer,
     ): App {
         val app = App(slackAdapterConfig)
         val auth = app.client.authTest { it }
         agentConfig.botUsername = auth.userId
-        val userInfo = app.client.usersInfo { it.user(auth.userId) }
-        val displayName =
-            if (userInfo.isOk) {
-                slackBotDisplayName(userInfo.user)
-            } else {
-                Loggers.SLACK.warn("Could not resolve Slack bot display name: {}", userInfo.error)
-                auth.user
-            }
+        val userInfo = runBlocking { slackLookups.forClient { app.client }.userInfo(auth.userId) }
+        val displayName = userInfo.user?.let(::slackBotDisplayName) ?: auth.user
         slackBotProfile.identity = SlackBotIdentity(displayName, auth.userId, auth.teamId)
         Loggers.SLACK.info(
             "Resolved Slack bot identity displayName={} userId={} botId={} teamId={}",
@@ -100,6 +95,7 @@ class SlackAppFactory {
                 receiveChatMessage,
                 slackFileIngestor,
                 scope,
+                slackLookups,
                 renderer,
             )
         )
@@ -137,6 +133,7 @@ class SlackAppFactory {
             Loggers.SLACK.debug("AppMentionEvent in ${event.channel}")
             if (!event.text.isNullOrBlank() && eventDeduper.put(event.channel, event.ts)) {
                 async(app) {
+                    val slackApiClient = slackLookups.forClient { ctx.client() }
                     val conversationId = event.toConversationId()
                     val responseThreadTs = event.threadTs ?: event.ts
                     receiveChatMessage.receive(
@@ -144,7 +141,7 @@ class SlackAppFactory {
                         IncomingMessage(
                             id = event.ts,
                             createdAtMs = slackTsToMillis(event.ts),
-                            sender = toMessageAuthor(event.user, ctx),
+                            sender = toMessageAuthor(event.user, slackApiClient),
                             text = event.text!!.trim(),
                             type = IncomingMessageType.EXPLICIT_MENTION,
                             files = incomingChatFiles(event.files, event.attachments),
@@ -155,6 +152,7 @@ class SlackAppFactory {
                             currentMessageTs = event.ts,
                             fileIngestor = slackFileIngestor,
                             scope = scope,
+                            slackApiClient = slackApiClient,
                             renderer = renderer,
                         ),
                     )
@@ -177,13 +175,14 @@ class SlackAppFactory {
             ) {
                 if (event.channelType != "im") {
                     async(app) {
+                        val slackApiClient = slackLookups.forClient { ctx.client() }
                         val responseThreadTs = event.threadTs ?: event.ts
                         receiveChatMessage.receive(
                             event.toConversationId(),
                             IncomingMessage(
                                 id = event.ts,
                                 createdAtMs = slackTsToMillis(event.ts),
-                                sender = toMessageAuthor(event.user, ctx),
+                                sender = toMessageAuthor(event.user, slackApiClient),
                                 text = event.text.trim(),
                                 type = IncomingMessageType.PASSIVE_MESSAGE,
                                 files = incomingChatFiles(event.files, event.attachments),
@@ -194,6 +193,7 @@ class SlackAppFactory {
                                 currentMessageTs = event.ts,
                                 fileIngestor = slackFileIngestor,
                                 scope = scope,
+                                slackApiClient = slackApiClient,
                                 renderer = renderer,
                             ),
                         )
@@ -211,13 +211,14 @@ class SlackAppFactory {
             if (eventDeduper.put(event.channel, event.ts)) {
                 if (event.channelType != "im") {
                     async(app) {
+                        val slackApiClient = slackLookups.forClient { ctx.client() }
                         val responseThreadTs = event.threadTs ?: event.ts
                         receiveChatMessage.receive(
                             event.toConversationId(),
                             IncomingMessage(
                                 id = event.ts,
                                 createdAtMs = slackTsToMillis(event.ts),
-                                sender = toMessageAuthor(event.user, ctx),
+                                sender = toMessageAuthor(event.user, slackApiClient),
                                 text = event.text.orEmpty().trim(),
                                 type =
                                     if (
@@ -238,6 +239,7 @@ class SlackAppFactory {
                                 currentMessageTs = event.ts,
                                 fileIngestor = slackFileIngestor,
                                 scope = scope,
+                                slackApiClient = slackApiClient,
                                 renderer = renderer,
                             ),
                         )
@@ -310,6 +312,7 @@ internal fun buildSlackAssistant(
     receiveChatMessage: ReceiveChatMessageUsecase,
     slackFileIngestor: SlackFileIngestor,
     scope: SidekickCoroutineScope,
+    slackLookups: SlackApiClientImpl,
     renderer: ChatUiRenderer = ChatUiRenderer(),
 ): Assistant {
     val assistant = Assistant(app.executorService())
@@ -322,12 +325,13 @@ internal fun buildSlackAssistant(
             ChatConversationId(channelId = ctx.channelId, threadId = req.event.threadTs)
         val responseThreadTs = req.event.threadTs ?: req.event.ts
         runBlocking {
+            val slackApiClient = slackLookups.forClient { ctx.client() }
             receiveChatMessage.receive(
                 conversationId,
                 IncomingMessage(
                     id = req.event.ts,
                     createdAtMs = slackTsToMillis(req.event.ts),
-                    sender = toMessageAuthor(req.event.user, ctx),
+                    sender = toMessageAuthor(req.event.user, slackApiClient),
                     text = text.trim(),
                     type = IncomingMessageType.ASSISTANT_MESSAGE,
                     files = emptyList(),
@@ -338,6 +342,7 @@ internal fun buildSlackAssistant(
                     currentMessageTs = req.event.ts,
                     fileIngestor = slackFileIngestor,
                     scope = scope,
+                    slackApiClient = slackApiClient,
                     renderer = renderer,
                 ),
             )
@@ -352,12 +357,13 @@ internal fun buildSlackAssistant(
             ChatConversationId(channelId = ctx.channelId, threadId = req.event.threadTs)
         val responseThreadTs = req.event.threadTs ?: req.event.ts
         runBlocking {
+            val slackApiClient = slackLookups.forClient { ctx.client() }
             receiveChatMessage.receive(
                 conversationId,
                 IncomingMessage(
                     id = req.event.ts,
                     createdAtMs = slackTsToMillis(req.event.ts),
-                    sender = toMessageAuthor(req.event.user, ctx),
+                    sender = toMessageAuthor(req.event.user, slackApiClient),
                     text = text.orEmpty().trim(),
                     type = IncomingMessageType.ASSISTANT_MESSAGE,
                     files = incomingChatFiles(req.event.files, req.event.attachments),
@@ -368,6 +374,7 @@ internal fun buildSlackAssistant(
                     currentMessageTs = req.event.ts,
                     fileIngestor = slackFileIngestor,
                     scope = scope,
+                    slackApiClient = slackApiClient,
                     renderer = renderer,
                 ),
             )

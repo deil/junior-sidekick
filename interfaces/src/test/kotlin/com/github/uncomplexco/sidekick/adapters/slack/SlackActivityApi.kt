@@ -8,6 +8,7 @@ import com.slack.api.methods.request.chat.ChatUpdateRequest
 import com.slack.api.methods.request.conversations.ConversationsInfoRequest
 import com.slack.api.methods.request.users.UsersInfoRequest
 import com.slack.api.methods.response.agents.sessions.AgentsSessionsSetStatusResponse
+import com.slack.api.methods.response.auth.AuthTestResponse
 import com.slack.api.methods.response.chat.ChatPostMessageResponse
 import com.slack.api.methods.response.chat.ChatUpdateResponse
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
@@ -25,6 +26,8 @@ internal class SlackActivityApi(private val now: () -> Long) {
     private val statusCalls = mutableListOf<StatusCall>()
     private val postedMessages = mutableListOf<ChatPostMessageRequest>()
     private val updatedMessages = mutableListOf<ChatUpdateRequest>()
+    private val channelRequests = mutableListOf<String>()
+    private val userRequests = mutableListOf<String>()
     val edits: List<ChatUpdateRequest>
         @Synchronized get() = updatedMessages.toList()
 
@@ -33,6 +36,34 @@ internal class SlackActivityApi(private val now: () -> Long) {
 
     val calls: List<StatusCall>
         @Synchronized get() = statusCalls.toList()
+
+    val requestedChannels: List<String>
+        @Synchronized get() = channelRequests.toList()
+
+    val requestedUsers: List<String>
+        @Synchronized get() = userRequests.toList()
+
+    var userDetails: (String) -> UsersInfoResponse = { userId ->
+        UsersInfoResponse().also {
+            it.isOk = true
+            it.user =
+                User().also { user ->
+                    user.id = userId
+                    user.realName = "User"
+                }
+        }
+    }
+
+    var channelDetails: (String) -> ConversationsInfoResponse = { channelId ->
+        ConversationsInfoResponse().also {
+            it.isOk = true
+            it.channel =
+                Conversation().also { channel ->
+                    channel.id = channelId
+                    channel.isIm = true
+                }
+        }
+    }
 
     @Volatile var beforeStatus: (AgentsSessionsSetStatusRequest) -> Boolean = { true }
     @Volatile var failReplies = false
@@ -54,18 +85,20 @@ internal class SlackActivityApi(private val now: () -> Long) {
             arrayOf(MethodsClient::class.java),
         ) { _, method, args ->
             when (method.name) {
+                "authTest" ->
+                    AuthTestResponse().apply {
+                        isOk = true
+                        userId = "USIDEKICK"
+                        user = "sidekick"
+                        teamId = "T123"
+                        botId = "B123"
+                    }
                 "usersInfo" -> {
                     val configure =
                         args!![0] as RequestConfigurator<UsersInfoRequest.UsersInfoRequestBuilder>
                     val request = configure.configure(UsersInfoRequest.builder()).build()
-                    UsersInfoResponse().also {
-                        it.isOk = true
-                        it.user =
-                            User().also { user ->
-                                user.id = request.user
-                                user.realName = "User"
-                            }
-                    }
+                    recordUserRequest(request.user)
+                    userDetails(request.user)
                 }
                 "conversationsInfo" -> {
                     val configure =
@@ -75,14 +108,8 @@ internal class SlackActivityApi(private val now: () -> Long) {
                                 ConversationsInfoRequest.ConversationsInfoRequestBuilder
                             >
                     val request = configure.configure(ConversationsInfoRequest.builder()).build()
-                    ConversationsInfoResponse().also {
-                        it.isOk = true
-                        it.channel =
-                            Conversation().also { channel ->
-                                channel.id = request.channel
-                                channel.isIm = true
-                            }
-                    }
+                    recordChannelRequest(request.channel)
+                    channelDetails(request.channel)
                 }
                 "agentsSessionsSetStatus" -> {
                     val configure =
@@ -136,6 +163,16 @@ internal class SlackActivityApi(private val now: () -> Long) {
                 else -> error("Unexpected Slack API method: ${method.name}")
             }
         } as MethodsClient
+
+    @Synchronized
+    private fun recordChannelRequest(channelId: String) {
+        channelRequests += channelId
+    }
+
+    @Synchronized
+    private fun recordUserRequest(userId: String) {
+        userRequests += userId
+    }
 
     @Synchronized
     private fun recordEdit(request: ChatUpdateRequest) {

@@ -24,6 +24,7 @@ class AutomationSlackChatPlatformAdapterTest {
                 "C123",
                 "USIDEKICK",
                 SidekickCoroutineScope(backgroundScope),
+                SlackApiClientImpl().forClient { client },
             )
 
         // Act

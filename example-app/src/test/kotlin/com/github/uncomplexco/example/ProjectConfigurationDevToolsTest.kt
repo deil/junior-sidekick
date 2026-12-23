@@ -9,8 +9,7 @@ import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
-import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.springframework.boot.WebApplicationType
@@ -24,7 +23,7 @@ class ProjectConfigurationDevToolsTest {
     @TempDir lateinit var directory: Path
 
     @Test
-    fun `project configuration with devtools datasource support seeds existing folders`() {
+    fun `startup with devtools datasource support does not register filesystem projects`() {
         val workspace = directory.resolve("workspace")
         Files.createDirectories(directory.resolve("state/slack/channels/C123"))
 
@@ -50,11 +49,7 @@ class ProjectConfigurationDevToolsTest {
                 }
                 .get()
 
-        assertNotNull(project)
-        assertEquals("C123", project.uid)
-        assertEquals("C123", project.name)
-        assertEquals("C123", project.externalRefId)
-        assertEquals(ChatPlatform.SLACK, project.adapter)
+        assertNull(project)
     }
 
     @Configuration

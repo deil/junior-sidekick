@@ -1,17 +1,26 @@
 package com.github.uncomplexco.sidekick.application.tools
 
+import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.reflect.ToolFromCallable
 import ai.koog.serialization.JSONObject
+import ai.koog.serialization.JSONPrimitive
+import ai.koog.serialization.kotlinx.KotlinxSerializer
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolAccess
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
+import com.github.uncomplexco.sidekick.application.chat.SlackUserInfoResponse
+import com.github.uncomplexco.sidekick.application.chat.SlackUserProfile
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpServerConfig
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpToolsConfig
+import com.github.uncomplexco.sidekick.application.tools.slack.SlackUserSearchMatch
+import com.github.uncomplexco.sidekick.application.tools.slack.SlackUserSearchResult
 import com.github.uncomplexco.sidekick.application.tools.subagents.TaskTool
 import com.github.uncomplexco.sidekick.application.tools.todos.TodoTool
 import com.github.uncomplexco.sidekick.testing.CatalogChat
 import com.github.uncomplexco.sidekick.testing.CatalogDiscordChat
 import com.github.uncomplexco.sidekick.testing.CatalogMcpServer
+import com.github.uncomplexco.sidekick.testing.CatalogSlackApi
 import com.github.uncomplexco.sidekick.testing.CatalogSlackChat
 import com.github.uncomplexco.sidekick.testing.ContextProbeTool
 import com.github.uncomplexco.sidekick.testing.SubagentProgressChat
@@ -33,6 +42,56 @@ import org.junit.jupiter.api.io.TempDir
 
 class DefaultAgentToolCatalogTest {
     @TempDir lateinit var root: Path
+
+    @Test
+    fun `Slack user ID search calls the active chat lookup and maps its profile`() = runBlocking {
+        val fixture = ToolCatalogFixture(root)
+        val user =
+            SlackUserProfile(
+                id = "U123",
+                username = "ada",
+                displayName = "Ada L.",
+                normalizedDisplayName = "Ada",
+                realName = "Ada L",
+                profileRealName = "Ada King",
+                normalizedRealName = "Ada Lovelace",
+                email = "ada@example.com",
+                isBot = true,
+            )
+        val slack = CatalogSlackApi(mapOf("U123" to SlackUserInfoResponse(user)))
+        val registry =
+            fixture.catalog.bindOrchestrator(fixture.execution(chat = CatalogSlackChat(slack)))
+        @Suppress("UNCHECKED_CAST")
+        val tool =
+            registry.getTool("slackUserSearch")
+                as Tool<ToolFromCallable.Args, SlackUserSearchResult>
+        val args =
+            tool.decodeArgs(
+                JSONObject(mapOf("userId" to JSONPrimitive(" U123 "))),
+                KotlinxSerializer(),
+            )
+
+        val result = tool.execute(args)
+
+        assertEquals(
+            SlackUserSearchResult(
+                ok = true,
+                users =
+                    listOf(
+                        SlackUserSearchMatch(
+                            "U123",
+                            "ada",
+                            "Ada",
+                            "Ada Lovelace",
+                            "ada@example.com",
+                            true,
+                        )
+                    ),
+            ),
+            result,
+        )
+        assertEquals(listOf("U123"), slack.requestedUserIds)
+    }
 
     @Test
     fun `delegates get development tools and communication reads without requester-facing tools`() =

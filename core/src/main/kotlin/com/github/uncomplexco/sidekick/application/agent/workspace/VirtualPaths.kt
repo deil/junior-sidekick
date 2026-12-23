@@ -6,7 +6,6 @@ import com.github.uncomplexco.sidekick.application.agent.onProjectCreated
 import com.github.uncomplexco.sidekick.application.agent.onWorkCreated
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.utils.sanitizePathSegment
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import java.nio.file.Files
@@ -69,7 +68,6 @@ data class VirtualPaths(
 class VirtualPathsFactory(
     private val config: AgentConfig,
     private val platform: ChatPlatform,
-    private val projects: Projects,
     private val filesystems: WorkspaceFilesystemFactory,
 ) {
     fun forConversation(conversationId: ConversationId): VirtualPaths {
@@ -101,7 +99,6 @@ class VirtualPathsFactory(
                 projectRoot = projectRoot,
             )
         onProjectCreated(config, conversationId.channelId, filesystems.create(paths))
-        projects.register(projectRoot.fileName.toString(), conversationId.channelId)
         return paths
     }
 }

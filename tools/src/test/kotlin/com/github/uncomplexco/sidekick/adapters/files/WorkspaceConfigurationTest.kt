@@ -11,7 +11,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.tools.bash.BashToolConfig
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
-import com.github.uncomplexco.sidekick.testing.projectsService
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.function.Supplier
@@ -132,7 +131,6 @@ class WorkspaceConfigurationTest {
                 VirtualPathsFactory(
                     config,
                     ChatPlatform.SLACK,
-                    projectsService(config),
                     context.getBean(WorkspaceFilesystemFactory::class.java),
                 )
 
@@ -163,7 +161,6 @@ class WorkspaceConfigurationTest {
                 VirtualPathsFactory(
                     config,
                     ChatPlatform.SLACK,
-                    projectsService(config),
                     context.getBean(WorkspaceFilesystemFactory::class.java),
                 )
 
@@ -194,7 +191,6 @@ class WorkspaceConfigurationTest {
                 VirtualPathsFactory(
                     config,
                     ChatPlatform.SLACK,
-                    projectsService(config),
                     context.getBean(WorkspaceFilesystemFactory::class.java),
                 )
 

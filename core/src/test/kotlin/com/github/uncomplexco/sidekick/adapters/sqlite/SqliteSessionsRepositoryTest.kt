@@ -2,7 +2,7 @@ package com.github.uncomplexco.sidekick.adapters.sqlite
 
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.core.Projects
+import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Session
 import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
@@ -46,11 +46,21 @@ class SqliteSessionsRepositoryTest {
     fun `insert if absent returns false and preserves the whole existing row`() {
         val config = AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString())
         val persistence = TaskPersistenceFixture(config)
-        val projects = Projects(sqliteProjectsRepository(config), config, ChatPlatform.SLACK)
-        projects.register("original-channel", "original-channel")
-        projects.register("other-channel", "other-channel")
-        val originalProjectId = assertNotNull(projects.getByUid("original-channel").id)
-        val otherProjectId = assertNotNull(projects.getByUid("other-channel").id)
+        val projects = sqliteProjectsRepository(config)
+        projects.addIfAbsent(
+            Project(
+                "original-channel",
+                ChatPlatform.SLACK,
+                "Original",
+                "original-channel",
+                startedAt,
+            )
+        )
+        projects.addIfAbsent(
+            Project("other-channel", ChatPlatform.SLACK, "Other", "other-channel", startedAt)
+        )
+        val originalProjectId = assertNotNull(projects.findByUid("original-channel")?.id)
+        val otherProjectId = assertNotNull(projects.findByUid("other-channel")?.id)
         persistence.sessions.insert("original-channel:thread", originalProjectId, startedAt)
         val original = persistence.committedSessions().single()
 

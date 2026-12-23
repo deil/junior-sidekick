@@ -424,4 +424,40 @@ class ChatUserAdmissionTest {
         assertEquals(now, persisted.findByChatId("U456")?.lastSeenAt)
         assertEquals(listOf("Done"), chat.replies)
     }
+
+    @Test
+    fun `each initial and steering message records its author even when they repeat`() =
+        runBlocking {
+            val config = config()
+            val users = sqliteUsersRepository(config)
+            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
+            var lookupsAtAgentStart = emptyList<String>()
+            val coordinator =
+                userInteractionCoordinator(config, users, clock) { steering ->
+                    lookupsAtAgentStart = chat.requestedUsers.toList()
+                    steering.drain()
+                }
+            val batch =
+                IncomingBatch(
+                    ChatConversationId("C123", "1700000000.000"),
+                    listOf(message(), message().copy(id = "1700000001.000")),
+                )
+            val inbox = SteeringInbox {
+                SteeringInput.Messages(
+                    listOf(
+                        message().copy(id = "1700000002.000"),
+                        message().copy(id = "1700000003.000"),
+                    )
+                )
+            }
+
+            coordinator.run(TurnTrigger.Incoming(batch, chat), inbox)
+
+            assertEquals(listOf("U123", "U123"), lookupsAtAgentStart)
+            assertEquals(listOf("U123", "U123", "U123", "U123"), chat.requestedUsers)
+            val stored = assertNotNull(sqliteUsersRepository(config).findByChatId("U123"))
+            assertEquals("ada@example.com", stored.email)
+            assertEquals(now, stored.lastSeenAt)
+            assertEquals(listOf("Done"), chat.replies)
+        }
 }

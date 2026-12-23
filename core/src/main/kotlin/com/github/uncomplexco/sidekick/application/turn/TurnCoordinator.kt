@@ -5,7 +5,6 @@ import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
-import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
@@ -22,12 +21,10 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.Automation
-import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.utils.Loggers
-import java.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -73,39 +70,16 @@ class TurnCoordinator(
                 }
 
                 is TurnAdmissionDecision.Admitted -> {
-                    val conversationId = decision.conversationId
-                    val channelId = conversationId.channelId
                     val project =
-                        if (sessions.exists(conversationId)) projects.findByChannelId(channelId)
-                        else null
-                    if (project == null) {
-                        val details = chat.loadChannelDetails(channelId)
-                        val projectType =
-                            when (details?.visibility) {
-                                ChannelVisibility.PUBLIC -> ProjectType.PUBLIC
-                                ChannelVisibility.PRIVATE -> ProjectType.PRIVATE
-                                ChannelVisibility.DIRECT_MESSAGE -> ProjectType.DM
-                                null -> null
-                            }
-                        projects.recordChannelDetails(
-                            channelId,
-                            projectType,
-                            details?.kind,
-                            details?.isShared,
-                            details?.let { Instant.now() },
-                            details?.workspaceId,
-                            details?.name,
-                        )
-                    }
+                        projects.findOrDiscover(decision.conversationId.channelId, chat) ?: return
 
                     val messages = batch.messages.sortedBy { it.createdAtMs }
                     val control = participation.controlDecision(messages)
                     if (decision.invited && control !is TurnParticipationDecision.Unsubscribe) {
-                        val projectId = (project ?: projects.findByChannelId(channelId))?.id
-                        admission.subscribe(decision, projectId)
+                        admission.subscribe(decision, requireNotNull(project.id))
                     }
 
-                    users.record(batch.messages, chat)
+                    batch.messages.forEach { users.record(it.sender, chat) }
                     chat.lifecycle.begin()
                     if (processIncoming(messages, decision, control, chat, inbox)) {
                         stoppedConversation = decision.conversationId
@@ -271,7 +245,7 @@ class TurnCoordinator(
                         (input as SteeringInput.Messages).messages.sortedBy { it.createdAtMs }
                     if (pending.isEmpty()) null
                     else {
-                        users.record(pending, chat)
+                        pending.forEach { users.record(it.sender, chat) }
                         val (recorded, files) =
                             prepareMessages(pending, turn.context.conversation.conversationId, chat)
                         val updated = sessions.appendIncomingMessages(currentTurn, recorded, files)

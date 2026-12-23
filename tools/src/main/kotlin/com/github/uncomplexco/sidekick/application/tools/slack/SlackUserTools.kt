@@ -4,6 +4,8 @@ import ai.koog.agents.core.tools.ToolException
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.core.tools.annotations.Tool
 import ai.koog.agents.core.tools.reflect.ToolSet
+import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
+import com.github.uncomplexco.sidekick.application.chat.SlackUserProfile
 import com.github.uncomplexco.sidekick.application.tools.ToolArgumentName
 import com.slack.api.methods.MethodsClient
 import com.slack.api.model.User
@@ -16,14 +18,17 @@ private const val MAX_SCAN_DEPTH = 5
 private const val PAGE_LIMIT = 200
 
 @LLMDescription("Slack tools for finding users by id, email, username, display name, or real name")
-class SlackUserTools(private val slackClient: MethodsClient) : ToolSet {
+class SlackUserTools(
+    private val slackClient: MethodsClient,
+    private val slackApiClient: SlackApiClient,
+) : ToolSet {
     @Tool
     @LLMDescription(
         "Search Slack users. Supply exactly one of userId, email, or name. userId and email are " +
             "direct lookups. name searches username, display name, and real name by scanning Slack " +
             "user-list pages."
     )
-    fun slackUserSearch(
+    suspend fun slackUserSearch(
         @LLMDescription("Slack user id for direct lookup, for example U123.")
         userId: String? = null,
         @LLMDescription("Email address for direct lookup.") email: String? = null,
@@ -47,22 +52,23 @@ class SlackUserTools(private val slackClient: MethodsClient) : ToolSet {
         val users =
             when {
                 normalizedUserId != null -> listOfNotNull(lookupUser(normalizedUserId))
-                normalizedEmail != null -> listOfNotNull(lookupEmail(normalizedEmail))
+                normalizedEmail != null -> listOfNotNull(lookupEmail(normalizedEmail)?.toMatch())
                 else ->
                     searchName(
-                        requireNotNull(normalizedName),
-                        limit.normalizedLimit(),
-                        scanDepth.normalizedScanDepth(),
-                    )
+                            requireNotNull(normalizedName),
+                            limit.normalizedLimit(),
+                            scanDepth.normalizedScanDepth(),
+                        )
+                        .map { it.toMatch() }
             }
 
-        return SlackUserSearchResult(ok = true, users = users.map { it.toMatch() })
+        return SlackUserSearchResult(ok = true, users = users)
     }
 
-    private fun lookupUser(userId: String): User? {
-        val response = slackClient.usersInfo { it.user(userId) }
-        if (response.isOk) {
-            return response.user
+    private suspend fun lookupUser(userId: String): SlackUserSearchMatch? {
+        val response = slackApiClient.userInfo(userId)
+        if (response.ok) {
+            return response.user?.toMatch()
         }
         if (response.error == "user_not_found") {
             return null
@@ -178,6 +184,16 @@ private fun User.toMatch(): SlackUserSearchMatch =
         displayName = profile?.displayNameNormalized ?: profile?.displayName,
         realName = profile?.realNameNormalized ?: profile?.realName ?: realName,
         email = profile?.email,
+        isBot = isBot,
+    )
+
+private fun SlackUserProfile.toMatch(): SlackUserSearchMatch =
+    SlackUserSearchMatch(
+        id = id,
+        username = username,
+        displayName = normalizedDisplayName ?: displayName,
+        realName = normalizedRealName ?: profileRealName ?: realName,
+        email = email,
         isBot = isBot,
     )
 

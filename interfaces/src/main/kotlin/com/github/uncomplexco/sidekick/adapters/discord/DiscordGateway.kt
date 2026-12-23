@@ -5,6 +5,9 @@ import com.github.uncomplexco.sidekick.adapters.MAX_MESSAGE_FILES
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
+import com.github.uncomplexco.sidekick.application.chat.ChannelKind
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -61,6 +64,8 @@ internal data class DiscordIncomingMessage(
     val kind: DiscordMessageKind,
     val isBot: Boolean = false,
     val isWebhook: Boolean = false,
+    val channelName: String? = null,
+    val guildId: String? = null,
 )
 
 internal enum class DiscordMessageKind {
@@ -94,6 +99,26 @@ internal fun discordMessageKind(
         isThread -> DiscordMessageKind.GUILD_THREAD_MESSAGE
         else -> DiscordMessageKind.IGNORED_GUILD_MESSAGE
     }
+
+internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
+    val thread = channel as? ThreadChannel
+    val projectChannel = thread?.parentMessageChannel ?: channel
+    return DiscordIncomingMessage(
+        id = message.id,
+        channelId = projectChannel.id,
+        threadId = thread?.id,
+        createdAtMs = message.timeCreated.toInstant().toEpochMilli(),
+        authorId = author.id,
+        authorName = author.globalName ?: author.name,
+        text = message.contentRaw,
+        files = message.attachments.take(MAX_MESSAGE_FILES).map { it.toIncomingChatFile() },
+        kind = discordMessageKind(isFromGuild, thread != null, message.contentRaw, jda.selfUser.id),
+        isBot = author.isBot,
+        isWebhook = message.isWebhookMessage,
+        channelName = projectChannel.name.takeIf { it.isNotBlank() },
+        guildId = if (isFromGuild) guild.id else null,
+    )
+}
 
 internal class DiscordIngress(
     private val fileIngestor: ChatFileIngestor,
@@ -144,6 +169,7 @@ internal class DiscordIngress(
         val text = message.text.trim()
         if (text.isEmpty() && message.files.isEmpty()) return
 
+        val isDirect = message.kind == DiscordMessageKind.DIRECT_MESSAGE
         receive(
             ChatConversationId(
                 channelId = message.channelId,
@@ -187,6 +213,15 @@ internal class DiscordIngress(
                 send,
                 renderer,
                 sendCard,
+                message.channelId,
+                ChatChannelDetails(
+                    visibility =
+                        if (isDirect) ChannelVisibility.DIRECT_MESSAGE
+                        else ChannelVisibility.PRIVATE,
+                    kind = if (isDirect) ChannelKind.DM else ChannelKind.CHANNEL,
+                    workspaceId = message.guildId,
+                    name = message.channelName,
+                ),
             ),
         )
     }
@@ -404,29 +439,6 @@ class DiscordConfiguration {
         agentConfig.botUsername = jda.selfUser.id
         jda.addEventListener(listener)
         return jda
-    }
-
-    private fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
-        val thread = channel as? ThreadChannel
-        return DiscordIncomingMessage(
-            id = message.id,
-            channelId = thread?.parentMessageChannel?.id ?: channel.id,
-            threadId = thread?.id,
-            createdAtMs = message.timeCreated.toInstant().toEpochMilli(),
-            authorId = author.id,
-            authorName = author.globalName ?: author.name,
-            text = message.contentRaw,
-            files = message.attachments.take(MAX_MESSAGE_FILES).map { it.toIncomingChatFile() },
-            kind =
-                discordMessageKind(
-                    isFromGuild,
-                    thread != null,
-                    message.contentRaw,
-                    jda.selfUser.id,
-                ),
-            isBot = author.isBot,
-            isWebhook = message.isWebhookMessage,
-        )
     }
 
     private suspend fun net.dv8tion.jda.api.entities.channel.middleman.MessageChannel.send(

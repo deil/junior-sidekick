@@ -197,5 +197,12 @@ class SlackThreadHistoryTest {
     }
 
     private suspend fun loadHistory() =
-        loadThreadHistory(ctx, "100.000001", "100.000002", conversationId, fileIngestor)
+        loadThreadHistory(
+            ctx,
+            "100.000001",
+            "100.000002",
+            conversationId,
+            fileIngestor,
+            SlackApiClientImpl().forClient { client },
+        )
 }

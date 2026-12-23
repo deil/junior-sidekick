@@ -21,8 +21,6 @@ class SessionManager(
     private val contextCompactor: SessionContextCompactor,
     private val projectContexts: ProjectContexts,
 ) {
-    fun exists(conversationId: ConversationId): Boolean = store.exists(conversationId)
-
     fun resolveProjectContext(conversationId: ConversationId): ProjectContext =
         projectContexts.resolve(virtualPathsFactory.forConversation(conversationId).projectRoot)
 

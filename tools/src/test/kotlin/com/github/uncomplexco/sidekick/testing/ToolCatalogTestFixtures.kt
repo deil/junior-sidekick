@@ -30,7 +30,9 @@ import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
+import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.SlackUserInfoResponse
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -91,7 +93,7 @@ class ToolCatalogFixture(
             runner,
             { SubagentCatalog(listOf(Subagent("general", "General-purpose subagent", "Prompt"))) },
             providers,
-            NoOpProjectsRepository(),
+            InMemoryProjectsRepository(),
             taskPersistence.taskRecorder,
         )
 
@@ -148,7 +150,20 @@ open class CatalogChat : ChatPlatformAdapter {
     ) = files
 }
 
-class CatalogSlackChat : CatalogChat(), SlackBackedChatPlatformAdapter
+class CatalogSlackChat(override val slackApiClient: CatalogSlackApi = CatalogSlackApi()) :
+    CatalogChat(), SlackBackedChatPlatformAdapter
+
+class CatalogSlackApi(private val users: Map<String, SlackUserInfoResponse> = emptyMap()) :
+    SlackApiClient {
+    val requestedUserIds = mutableListOf<String>()
+
+    override suspend fun userInfo(userId: String): SlackUserInfoResponse {
+        requestedUserIds += userId
+        return users.getValue(userId)
+    }
+
+    override suspend fun channelInfo(channelId: String) = error("Unexpected channel lookup")
+}
 
 class CatalogDiscordChat : CatalogChat(), DiscordBackedChatPlatformAdapter {
     override suspend fun loadChannelHistory(limit: Int, cursor: String?) =

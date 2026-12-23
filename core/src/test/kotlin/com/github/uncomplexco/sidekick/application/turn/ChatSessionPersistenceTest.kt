@@ -17,6 +17,9 @@ import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecut
 import com.github.uncomplexco.sidekick.application.agent.koog.SidekickAgent
 import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.chat.ChannelKind
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
@@ -33,6 +36,7 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
+import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.Session
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
@@ -55,11 +59,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
@@ -173,7 +179,7 @@ class ChatSessionPersistenceTest {
         expectedSource: SubscriptionSource,
     ) = runBlocking {
         val fixture = Fixture(dir, conversation.platform)
-        val chat = StubChatAdapter()
+        val chat = StubChatAdapter(channels = mapOf(conversation.channelId to channelDetails))
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
         val model =
             QueuedPromptExecutor(Message.Assistant("First answer", ResponseMetaInfo.Empty)) {
@@ -231,6 +237,8 @@ class ChatSessionPersistenceTest {
 
         assertTrue(fixture.persistence.committedSessions().isEmpty())
         assertFalse(fixture.store.exists(ConversationId("channel", "unknown-thread")))
+        assertNull(fixture.committedProject())
+        assertTrue(chat.requestedProjects.isEmpty())
         assertTrue(chat.replies.isEmpty())
     }
 
@@ -275,8 +283,13 @@ class ChatSessionPersistenceTest {
             coordinator.run(firstMention(platform, chat))
 
             assertEquals("channel:thread", fixture.persistence.committedSessions().single().uid)
+            assertEquals(
+                assertNotNull(fixture.committedProject()).id,
+                fixture.persistence.committedSessions().single().projectId,
+            )
             assertEquals(setOf("channel:thread"), fixture.subscribedUids())
             assertEquals(listOf("legacy", "mention"), fixture.userMessageIds(thread))
+            assertEquals(listOf("channel"), chat.requestedProjects)
             assertTrue(chat.historyRequests.isEmpty())
             assertEquals(listOf("Answer"), chat.replies)
         }
@@ -288,7 +301,7 @@ class ChatSessionPersistenceTest {
     ) = runBlocking {
         val fixture = Fixture(dir, platform)
         val coordinator = fixture.replyingCoordinator()
-        val chat = StubChatAdapter()
+        val chat = StubChatAdapter(channels = mapOf("channel" to channelDetails))
         coordinator.run(firstMention(platform, chat))
         val original = fixture.persistence.committedSessions().single()
         val otherSource = SubscriptionSource("test:Other", "other")
@@ -317,7 +330,7 @@ class ChatSessionPersistenceTest {
         runBlocking {
             val fixture = Fixture(dir, platform)
             val initial = fixture.replyingCoordinator()
-            val chat = StubChatAdapter()
+            val chat = StubChatAdapter(channels = mapOf("channel" to channelDetails))
             initial.run(firstMention(platform, chat))
             val original = fixture.persistence.committedSessions().single()
             initial.run(threadInput(platform, chat, "stop", "unsubscribe"))
@@ -358,7 +371,7 @@ class ChatSessionPersistenceTest {
     fun `a failed subscription rolls back the newly inserted session`(platform: ChatPlatform) =
         runBlocking {
             val fixture = Fixture(dir, platform)
-            val chat = StubChatAdapter()
+            val chat = threadChat()
             val original = fixture.persistence.sessions.insert("other:thread", null, Instant.EPOCH)
             fixture.persistence.subscriptions.subscribe(original.uid, fixture.threadSource)
             val coordinator = fixture.replyingCoordinator()
@@ -367,12 +380,111 @@ class ChatSessionPersistenceTest {
 
             assertEquals(listOf(original), fixture.persistence.committedSessions())
             assertEquals(setOf(original.uid), fixture.subscribedUids())
+            assertEquals("support", assertNotNull(fixture.committedProject()).name)
             assertFalse(fixture.store.exists(thread))
             assertTrue(chat.replies.isEmpty())
         }
 
+    @Test
+    fun `existing project without session history is authoritative for a new session`() =
+        runBlocking {
+            val fixture = Fixture(dir, ChatPlatform.SLACK)
+            val existing = fixture.recordProject()
+            val chat = StubChatAdapter(channelLookup = { error("Existing project was looked up") })
+
+            fixture.replyingCoordinator().run(firstMention(ChatPlatform.SLACK, chat))
+
+            assertEquals(existing, fixture.committedProject())
+            assertEquals(existing.id, fixture.persistence.committedSessions().single().projectId)
+            assertEquals(setOf("channel:thread"), fixture.subscribedUids())
+            assertEquals(listOf("Answer"), chat.replies)
+        }
+
+    @Test
+    fun `missing channel details leave no project or session and do not run the turn`() =
+        runBlocking {
+            val fixture = Fixture(dir, ChatPlatform.SLACK)
+            val chat = StubChatAdapter(channels = emptyMap())
+            val coordinator =
+                fixture.coordinator(AgentTurnExecutor { _, _, _ -> fail("Discovery failed") })
+
+            coordinator.run(firstMention(ChatPlatform.SLACK, chat))
+
+            assertEquals(listOf("channel"), chat.requestedProjects)
+            assertNull(fixture.committedProject())
+            assertTrue(fixture.persistence.committedSessions().isEmpty())
+            assertTrue(fixture.subscribedUids().isEmpty())
+            assertFalse(fixture.store.exists(thread))
+            assertTrue(chat.requestedUsers.isEmpty())
+            assertTrue(chat.replies.isEmpty())
+        }
+
+    @Test
+    fun `a later message retries missing channel details even with an existing SQLite session`() =
+        runBlocking {
+            val fixture = Fixture(dir, ChatPlatform.SLACK)
+            val coordinator = fixture.replyingCoordinator()
+            val existing =
+                fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
+            val missing = StubChatAdapter(channels = emptyMap())
+            coordinator.run(firstMention(ChatPlatform.SLACK, missing))
+            val projectAfterFailure = fixture.committedProject()
+            val retry = StubChatAdapter(channels = mapOf("channel" to channelDetails))
+
+            coordinator.run(
+                threadInput(
+                    ChatPlatform.SLACK,
+                    retry,
+                    "retry",
+                    "Continue",
+                    IncomingMessageType.EXPLICIT_MENTION,
+                )
+            )
+
+            assertNull(projectAfterFailure)
+            assertEquals(listOf("channel"), missing.requestedProjects)
+            assertEquals(listOf("channel"), retry.requestedProjects)
+            assertEquals("support", assertNotNull(fixture.committedProject()).name)
+            assertEquals(listOf(existing), fixture.persistence.committedSessions())
+            assertEquals(setOf(existing.uid), fixture.subscribedUids())
+            assertEquals(listOf("retry"), fixture.userMessageIds(thread))
+            assertEquals(listOf("Answer"), retry.replies)
+        }
+
+    @Test
+    fun `throwing discovery leaves the next turn free to discover and subscribe`() = runBlocking {
+        val fixture = Fixture(dir, ChatPlatform.SLACK)
+        val unavailable = StubChatAdapter(channelLookup = { error("lookup failed") })
+        val coordinator = fixture.replyingCoordinator()
+        val error =
+            assertFailsWith<IllegalStateException> {
+                coordinator.run(firstMention(ChatPlatform.SLACK, unavailable))
+            }
+        val afterFailure = fixture.committedProject()
+        val sessionsAfterFailure = fixture.persistence.committedSessions()
+        val routesAfterFailure = fixture.subscribedUids()
+        val historyAfterFailure = fixture.store.exists(thread)
+        val retry = threadChat()
+
+        coordinator.run(firstMention(ChatPlatform.SLACK, retry))
+
+        assertEquals("lookup failed", error.message)
+        assertNull(afterFailure)
+        assertTrue(sessionsAfterFailure.isEmpty())
+        assertTrue(routesAfterFailure.isEmpty())
+        assertFalse(historyAfterFailure)
+        assertEquals(listOf("channel"), retry.requestedProjects)
+        assertEquals(
+            assertNotNull(fixture.committedProject()).id,
+            fixture.persistence.committedSessions().single().projectId,
+        )
+        assertEquals(setOf("channel:thread"), fixture.subscribedUids())
+        assertEquals(listOf("Answer"), retry.replies)
+    }
+
     private fun threadChat() =
         StubChatAdapter(
+            channels = mapOf("channel" to channelDetails),
             history =
                 listOf(
                     ChatMessage(
@@ -383,7 +495,7 @@ class ChatSessionPersistenceTest {
                         1,
                         emptyList(),
                     )
-                )
+                ),
         )
 
     private fun firstMention(platform: ChatPlatform, chat: StubChatAdapter) =
@@ -425,7 +537,7 @@ class ChatSessionPersistenceTest {
             }
         val store = FilesystemConversationStateStore(config, platform)
         val persistence = TaskPersistenceFixture(config)
-        val projects = Projects(sqliteProjectsRepository(config), config, platform)
+        val projects = Projects(sqliteProjectsRepository(config), platform)
         val threadSource =
             when (platform) {
                 ChatPlatform.SLACK -> SubscriptionSource("slack:Thread", "channel:thread")
@@ -433,6 +545,14 @@ class ChatSessionPersistenceTest {
             }
 
         fun subscribedUids() = persistence.subscriptions.findSessionUids(threadSource)
+
+        fun committedProject() = sqliteProjectsRepository(config).findByUid("channel")
+
+        fun recordProject(): Project {
+            sqliteProjectsRepository(config)
+                .addIfAbsent(Project("channel", platform, "Existing", "channel", Instant.EPOCH))
+            return assertNotNull(committedProject())
+        }
 
         fun recordLegacyHistory() {
             val id = ConversationId("channel", "thread")
@@ -514,7 +634,7 @@ class ChatSessionPersistenceTest {
             val manager =
                 SessionManager(
                     store,
-                    virtualPathsFactory(config, platform, projects),
+                    virtualPathsFactory(config, platform),
                     SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
                     ProjectContexts(),
                 )
@@ -541,6 +661,9 @@ class ChatSessionPersistenceTest {
     }
 
     companion object {
+        private val channelDetails =
+            ChatChannelDetails(ChannelVisibility.PRIVATE, ChannelKind.CHANNEL, name = "support")
+
         private fun answer(text: String) =
             TurnExecutionResult.Completed(
                 AgentResponse(text),

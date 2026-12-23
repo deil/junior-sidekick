@@ -5,6 +5,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -17,6 +18,7 @@ class AutomationSlackChatPlatformAdapter(
     channelId: String,
     override val botUsername: String,
     scope: SidekickCoroutineScope,
+    override val slackApiClient: SlackApiClient,
     renderer: ChatUiRenderer = ChatUiRenderer(),
 ) : SlackBackedChatPlatformAdapter {
     private val output =
@@ -28,10 +30,10 @@ class AutomationSlackChatPlatformAdapter(
         emptyList()
 
     override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
-        loadSlackUserDetails(client, chatId)
+        loadSlackUserDetails(slackApiClient, chatId)
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
-        loadSlackChannelDetails(client, channelId)
+        loadSlackChannelDetails(slackApiClient, channelId)
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,

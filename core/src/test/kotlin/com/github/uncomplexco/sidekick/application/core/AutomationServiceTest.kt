@@ -2,10 +2,12 @@ package com.github.uncomplexco.sidekick.application.core
 
 import com.github.uncomplexco.sidekick.testing.AutomationFixture
 import com.github.uncomplexco.sidekick.testing.automationFixture
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,6 +40,7 @@ class AutomationServiceTest {
 
         // Assert
         assertEquals("Daily", created.name)
+        assertEquals(1, created.uid)
         assertEquals("description", created.description)
         assertEquals("Report", created.instructions)
         assertEquals(
@@ -51,6 +54,45 @@ class AutomationServiceTest {
             created,
             AutomationFixture(fixture.config).repository.load(fixture.projectId).single(),
         )
+    }
+
+    @Test
+    fun `listing and scanning a new project ignore legacy files without initializing its sequence`() {
+        val fixture = automationFixture(dir)
+        val legacy = fixture.config.stateDirectoryPath().resolve("slack/channels/C123")
+        Files.createDirectories(legacy)
+        Files.writeString(
+            legacy.resolve("jobs.jsonl"),
+            """{"id":7,"name":"hourly","schedule":"* * * * *","timezone":"UTC","prompt":"report"}""",
+        )
+        Files.writeString(legacy.resolve("jobs-sequence"), "12\n")
+        val orphan = Files.createDirectories(legacy.resolveSibling("C999"))
+        Files.writeString(orphan.resolve("jobs-sequence"), "20\n")
+
+        val listed = fixture.service.list("C123")
+        val due = fixture.service.claimDueRuns(Instant.parse("2026-11-11T09:00:00Z"))
+
+        assertTrue(listed.isEmpty())
+        assertTrue(due.isEmpty())
+        val reloaded = AutomationFixture(fixture.config)
+        assertTrue(reloaded.repository.load(fixture.projectId).isEmpty())
+        assertNull(reloaded.committedAutomationSequence(fixture.projectId))
+        assertEquals("12\n", Files.readString(legacy.resolve("jobs-sequence")))
+    }
+
+    @Test
+    fun `recreating the only automation after deletion allocates the next local UID`() {
+        val fixture = automationFixture(dir)
+        val first = fixture.service.create("C123", command("daily"))
+        fixture.service.delete("C123", first.uid)
+        val reloaded = AutomationFixture(fixture.config)
+
+        val recreated = reloaded.service.create("C123", command("daily"))
+
+        assertEquals(2, recreated.uid)
+        assertTrue(recreated.id > first.id)
+        assertEquals(listOf(recreated), fixture.repository.load(fixture.projectId))
+        assertEquals(2, fixture.committedAutomationSequence(fixture.projectId))
     }
 
     @Test

@@ -6,6 +6,9 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
+import com.github.uncomplexco.sidekick.application.chat.ChannelKind
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -21,6 +24,8 @@ import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
+import com.github.uncomplexco.sidekick.application.core.ProjectType
+import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
@@ -34,23 +39,39 @@ import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
-import com.github.uncomplexco.sidekick.testing.projectsService
+import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import net.dv8tion.jda.api.JDA
+import net.dv8tion.jda.api.entities.Guild
+import net.dv8tion.jda.api.entities.Message
+import net.dv8tion.jda.api.entities.SelfUser
+import net.dv8tion.jda.api.entities.User
+import net.dv8tion.jda.api.entities.channel.ChannelType
+import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
+import net.dv8tion.jda.api.entities.channel.unions.GuildMessageChannelUnion
+import net.dv8tion.jda.api.entities.channel.unions.MessageChannelUnion
+import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
+import org.mockito.Mockito.withSettings
 
 class DiscordAdapterTest {
     @TempDir lateinit var dir: Path
@@ -203,6 +224,49 @@ class DiscordAdapterTest {
         assertEquals(ChatConversationKind.CHANNEL, conversation.kind)
         assertEquals(IncomingMessageType.PASSIVE_MESSAGE, incoming.type)
     }
+
+    @Test
+    fun `guild thread event supplies parent project details and keeps the thread route`() =
+        runBlocking {
+            val parent = mock(GuildMessageChannelUnion::class.java)
+            `when`(parent.id).thenReturn("123456789012345678")
+            `when`(parent.name).thenReturn("support")
+            val guild = mock(Guild::class.java)
+            `when`(guild.id).thenReturn("456789012345678901")
+            val channel =
+                mock(
+                    MessageChannelUnion::class.java,
+                    withSettings().extraInterfaces(ThreadChannel::class.java),
+                )
+            val thread = channel as ThreadChannel
+            `when`(thread.id).thenReturn("567890123456789012")
+            `when`(thread.type).thenReturn(ChannelType.GUILD_PUBLIC_THREAD)
+            `when`(thread.parentMessageChannel).thenReturn(parent)
+            `when`(thread.guild).thenReturn(guild)
+            val received = mutableListOf<Pair<ChatConversationId, ChatChannelDetails?>>()
+            val ingress =
+                DiscordIngress(fileIngestor, runtimeScope) { conversation, _, chat ->
+                    received += conversation to chat.loadChannelDetails(conversation.channelId)
+                    assertNull(chat.loadChannelDetails("567890123456789012"))
+                }
+
+            ingress.receive(jdaEvent(channel, "hello <@999>").toIncomingMessage(), "999", ::sent)
+
+            assertEquals(
+                ChatConversationId(
+                    "123456789012345678",
+                    "567890123456789012",
+                    ChatPlatform.DISCORD,
+                ) to
+                    ChatChannelDetails(
+                        ChannelVisibility.PRIVATE,
+                        ChannelKind.CHANNEL,
+                        workspaceId = "456789012345678901",
+                        name = "support",
+                    ),
+                received.single(),
+            )
+        }
 
     @Test
     fun `ingress filters unsupported messages accepts attachments and deduplicates`() =
@@ -543,6 +607,7 @@ class DiscordAdapterTest {
                     dir.resolve("workspace").toString(),
                 )
             config.botUsername = "999"
+            val projects = sqliteProjectsRepository(config)
             val store = FilesystemConversationStateStore(config, ChatPlatform.DISCORD)
             val manager =
                 SessionManager(
@@ -575,7 +640,7 @@ class DiscordAdapterTest {
                         },
                     skills = StubSkillsCatalog(),
                     users = usersService(),
-                    projects = projectsService(config, ChatPlatform.DISCORD),
+                    projects = Projects(projects, ChatPlatform.DISCORD),
                 )
             val scope = SidekickCoroutineScope()
             val usecase =
@@ -589,7 +654,12 @@ class DiscordAdapterTest {
                     usecase.receiveNow(conversationId, message, chat)
                 }
 
-            ingress.receive(message(), "999") { text ->
+            val channel = mock(MessageChannelUnion::class.java)
+            `when`(channel.id).thenReturn("123456789012345678")
+            `when`(channel.name).thenReturn("discord-user")
+            `when`(channel.type).thenReturn(ChannelType.PRIVATE)
+
+            ingress.receive(jdaEvent(channel, "hello").toIncomingMessage(), "999") { text ->
                 sent += text
                 DiscordSentMessage("456789012345678901", 1_789_000_001)
             }
@@ -602,6 +672,12 @@ class DiscordAdapterTest {
                 state.messages.map { it.role },
             )
             assertEquals("456789012345678901", state.messages.last().id)
+            val project = assertNotNull(sqliteProjectsRepository(config).findByUid(id.channelId))
+            assertEquals(ProjectType.DM, project.type)
+            assertEquals("discord-user", project.name)
+            assertEquals(ChannelKind.DM, project.channelKind)
+            assertNull(project.isShared)
+            assertNull(project.chatWorkspaceId)
             assertFalse(Files.exists(dir.resolve("state/slack/channels/123456789012345678")))
             scope.close()
         }
@@ -616,6 +692,7 @@ class DiscordAdapterTest {
                     dir.resolve("workspace").toString(),
                 )
             config.botUsername = "999"
+            val projects = sqliteProjectsRepository(config)
             val store = FilesystemConversationStateStore(config, ChatPlatform.DISCORD)
             val manager =
                 SessionManager(
@@ -648,7 +725,7 @@ class DiscordAdapterTest {
                         },
                     skills = StubSkillsCatalog(),
                     users = usersService(),
-                    projects = projectsService(config, ChatPlatform.DISCORD),
+                    projects = Projects(projects, ChatPlatform.DISCORD),
                 )
             val scope = SidekickCoroutineScope()
             val usecase =
@@ -663,7 +740,11 @@ class DiscordAdapterTest {
                 }
 
             ingress.receive(
-                message(kind = DiscordMessageKind.GUILD_MENTION, text = "hello <@999>"),
+                message(kind = DiscordMessageKind.GUILD_MENTION, text = "hello <@999>")
+                    .copy(
+                        guildId = "456789012345678901",
+                        channelName = "support",
+                    ),
                 "999",
             ) { text ->
                 sent += text
@@ -678,8 +759,32 @@ class DiscordAdapterTest {
                 state.messages.map { it.role },
             )
             assertEquals("456789012345678901", state.messages.last().id)
+            val project = assertNotNull(sqliteProjectsRepository(config).findByUid(id.channelId))
+            assertEquals(ProjectType.PRIVATE, project.type)
+            assertEquals("support", project.name)
+            assertEquals(ChannelKind.CHANNEL, project.channelKind)
+            assertEquals("456789012345678901", project.chatWorkspaceId)
+            assertNull(project.isShared)
             scope.close()
         }
+
+    private fun jdaEvent(channel: MessageChannelUnion, text: String): MessageReceivedEvent {
+        val author = mock(User::class.java)
+        `when`(author.id).thenReturn("345678901234567890")
+        `when`(author.name).thenReturn("User")
+        val bot = mock(SelfUser::class.java)
+        `when`(bot.id).thenReturn("999")
+        val jda = mock(JDA::class.java)
+        `when`(jda.selfUser).thenReturn(bot)
+        val message = mock(Message::class.java)
+        `when`(message.id).thenReturn("234567890123456789")
+        `when`(message.timeCreated)
+            .thenReturn(Instant.ofEpochMilli(1_789_000_000).atOffset(ZoneOffset.UTC))
+        `when`(message.author).thenReturn(author)
+        `when`(message.channel).thenReturn(channel)
+        `when`(message.contentRaw).thenReturn(text)
+        return MessageReceivedEvent(jda, 1, message)
+    }
 
     private fun message(
         id: String = "234567890123456789",
