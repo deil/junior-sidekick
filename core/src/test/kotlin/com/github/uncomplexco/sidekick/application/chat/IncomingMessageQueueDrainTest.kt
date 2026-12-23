@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.application.chat
 
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
@@ -376,11 +377,12 @@ class IncomingMessageQueueDrainTest {
                         IncomingMessageQueue(
                             SidekickCoroutineScope(CoroutineScope(job)),
                             InMemoryIncomingMessagesRepository(),
-                        ) { batch, _, _ ->
+                        ) { _, batch, _, _ ->
                             started.trySend(batch.messages.map { it.id }).getOrThrow()
                             withContext(NonCancellable) { finish.await() }
                         }
                     val conversationId = ChatConversationId("C123", "thread")
+                    val sessionId = ConversationId("C123", "thread")
                     val first =
                         IncomingMessage(
                             "first",
@@ -390,9 +392,9 @@ class IncomingMessageQueueDrainTest {
                             IncomingMessageType.PASSIVE_MESSAGE,
                         )
                     try {
-                        queue.enqueue(conversationId, first, chat)
+                        queue.enqueue(conversationId, sessionId, first, chat)
                         assertEquals(listOf("first"), started.receive())
-                        queue.enqueue(conversationId, first.copy(id = "pending"), chat)
+                        queue.enqueue(conversationId, sessionId, first.copy(id = "pending"), chat)
 
                         // Act
                         job.cancel()
@@ -470,7 +472,7 @@ class IncomingMessageQueueDrainTest {
             IncomingMessageQueue(
                 SidekickCoroutineScope(CoroutineScope(job)),
                 InMemoryIncomingMessagesRepository(),
-            ) { batch, chat, inbox ->
+            ) { _, batch, chat, inbox ->
                 val key = batch.conversationId.threadId ?: batch.messages.single().id
                 val count = active.computeIfAbsent(key) { AtomicInteger() }
                 if (count.incrementAndGet() != 1) overlaps.incrementAndGet()
@@ -491,6 +493,7 @@ class IncomingMessageQueueDrainTest {
         ) {
             queue.enqueue(
                 ChatConversationId("C123", key),
+                ConversationId("C123", key ?: value),
                 IncomingMessage(
                     value,
                     1,

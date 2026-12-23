@@ -5,8 +5,8 @@ import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -22,8 +22,6 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.Automation
-import com.github.uncomplexco.sidekick.application.core.Projects
-import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import kotlin.time.TimeMark
@@ -33,20 +31,16 @@ import org.springframework.stereotype.Component
 
 @Component
 class TurnCoordinator(
-    private val chatSubscriptions: ChatSubscriptions,
     private val sessions: SessionManager,
     private val participation: TurnParticipation,
     private val agent: AgentTurnExecutor,
     private val skills: SkillsCatalog,
-    private val users: UsersService,
-    private val projects: Projects,
 ) {
-    private val admission = TurnAdmission(chatSubscriptions)
-
     suspend fun run(trigger: TurnTrigger, inbox: SteeringInbox? = null) {
         try {
             when (trigger) {
-                is TurnTrigger.Incoming -> runIncoming(trigger.batch, trigger.chat, inbox)
+                is TurnTrigger.Incoming ->
+                    runIncoming(trigger.conversationId, trigger.batch, trigger.chat, inbox)
                 is TurnTrigger.Automated -> runAutomation(trigger)
             }
         } catch (error: ProjectConfigurationException) {
@@ -56,41 +50,20 @@ class TurnCoordinator(
     }
 
     private suspend fun runIncoming(
+        conversationId: ConversationId,
         batch: IncomingBatch,
         chat: ChatPlatformAdapter,
         inbox: SteeringInbox?,
     ) {
+        if (batch.messages.isEmpty()) return
+
         var stoppedConversation: ConversationId? = null
+        chat.lifecycle.begin()
         try {
-            when (val decision = admission.admit(batch)) {
-                TurnAdmissionDecision.Ignore -> {
-                    log.debug(
-                        "{} ignored batch size={}",
-                        batch.conversationId.logLabel(),
-                        batch.messages.size,
-                    )
-                    return
-                }
-
-                is TurnAdmissionDecision.Admitted -> {
-                    val project =
-                        projects.findOrDiscover(decision.conversationId.channelId, chat) ?: return
-
-                    val messages = batch.messages.sortedBy { it.createdAtMs }
-                    val control = participation.controlDecision(messages)
-                    if (decision.invited && control !is TurnParticipationDecision.Unsubscribe) {
-                        chatSubscriptions.subscribe(
-                            decision.subscriptionChatId,
-                            requireNotNull(project.id),
-                        )
-                    }
-
-                    batch.messages.forEach { users.record(it.sender, chat) }
-                    chat.lifecycle.begin()
-                    if (processIncoming(messages, decision, control, chat, inbox)) {
-                        stoppedConversation = decision.conversationId
-                    }
-                }
+            val messages = batch.messages.sortedBy { it.createdAtMs }
+            val seedHistory = shouldSeedHistory(batch.conversationId, messages)
+            if (processIncoming(conversationId, seedHistory, messages, chat, inbox)) {
+                stoppedConversation = conversationId
             }
         } finally {
             chat.lifecycle.end()
@@ -138,18 +111,17 @@ class TurnCoordinator(
     }
 
     private suspend fun processIncoming(
+        conversationId: ConversationId,
+        seedHistory: Boolean,
         messages: List<IncomingMessage>,
-        decision: TurnAdmissionDecision.Admitted,
-        control: TurnParticipationDecision?,
         chat: ChatPlatformAdapter,
         inbox: SteeringInbox?,
     ): Boolean {
         val turnStartedAt = TimeSource.Monotonic.markNow()
-        val project = sessions.resolveProjectContext(decision.conversationId)
-        val (currentMessages, attachedFiles) =
-            prepareMessages(messages, decision.conversationId, chat)
+        val project = sessions.resolveProjectContext(conversationId)
+        val (currentMessages, attachedFiles) = prepareMessages(messages, conversationId, chat)
 
-        sessions.compactIfNeeded(decision.conversationId) { hook ->
+        sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
                 SessionContextCompactor.CompactionHook.PreCompaction ->
                     chat.lifecycle.progress("Compacting conversation...")
@@ -159,32 +131,27 @@ class TurnCoordinator(
 
         val turn =
             sessions.recordIncomingMessages(
-                conversationId = decision.conversationId,
-                seedHistory = decision.seedHistory,
+                conversationId = conversationId,
+                seedHistory = seedHistory,
                 historyLoader = chat::loadHistory,
                 messages = currentMessages,
                 files = attachedFiles,
                 project = project,
             )
         val participationDecision =
-            control
-                ?: participation.decide(
-                    TurnParticipationInput(
-                        messages = messages,
-                        turn = turn,
-                    )
+            participation.decide(
+                TurnParticipationInput(
+                    messages = messages,
+                    turn = turn,
                 )
+            )
 
         return when (participationDecision) {
             is TurnParticipationDecision.Respond ->
                 respondToIncoming(messages, turn, chat, turnStartedAt, inbox)
 
+            is TurnParticipationDecision.Skip,
             is TurnParticipationDecision.Unsubscribe -> {
-                unsubscribe(messages, decision, participationDecision, chat)
-                false
-            }
-
-            is TurnParticipationDecision.Skip -> {
                 log.debug(
                     "Skipping reply for message ids={}: {} {}",
                     messages.map { it.id },
@@ -192,7 +159,7 @@ class TurnCoordinator(
                     participationDecision.detail,
                 )
                 sessions.markMessagesSkipped(
-                    conversationId = decision.conversationId,
+                    conversationId = conversationId,
                     messageIds = messages.map { it.id },
                     reason = participationDecision.reason.toString(),
                 )
@@ -201,25 +168,14 @@ class TurnCoordinator(
         }
     }
 
-    private suspend fun unsubscribe(
+    private fun shouldSeedHistory(
+        chatId: ChatConversationId,
         messages: List<IncomingMessage>,
-        admitted: TurnAdmissionDecision.Admitted,
-        decision: TurnParticipationDecision.Unsubscribe,
-        chat: ChatPlatformAdapter,
-    ) {
-        log.debug(
-            "Unsubscribing session for message ids={}: {} {}",
-            messages.map { it.id },
-            decision.reason,
-            decision.detail,
-        )
-        sessions.markMessagesSkipped(
-            admitted.conversationId,
-            messages.map { it.id },
-            decision.reason.toString(),
-        )
-        chatSubscriptions.unsubscribe(admitted.subscriptionChatId)
-        runCatching { chat.delivery.deliverUnsubscribedAck() }
+    ): Boolean {
+        val invitations = messages.filter { it.type != IncomingMessageType.PASSIVE_MESSAGE }
+        if (invitations.isEmpty()) return false
+        return chatId.isThread ||
+            invitations.any { it.type == IncomingMessageType.ASSISTANT_MESSAGE }
     }
 
     private suspend fun respondToIncoming(
@@ -251,7 +207,6 @@ class TurnCoordinator(
                         (input as SteeringInput.Messages).messages.sortedBy { it.createdAtMs }
                     if (pending.isEmpty()) null
                     else {
-                        pending.forEach { users.record(it.sender, chat) }
                         val (recorded, files) =
                             prepareMessages(pending, turn.context.conversation.conversationId, chat)
                         val updated = sessions.appendIncomingMessages(currentTurn, recorded, files)

@@ -53,6 +53,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -620,7 +622,6 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    chatSubscriptions = InMemoryChatSessions().chatSubscriptions,
                     sessions = manager,
                     participation =
                         TurnParticipation(
@@ -639,19 +640,22 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
-                    users = usersService(),
-                    projects = Projects(projects, ChatPlatform.DISCORD),
                 )
-            val scope = SidekickCoroutineScope()
+            val scopeJob = SupervisorJob()
+            val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
                     IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
-                    coordinator,
+                    InMemoryChatSessions().chatSubscriptions,
+                    Projects(projects, ChatPlatform.DISCORD),
+                    usersService(),
                 )
             val sent = mutableListOf<String>()
             val ingress =
                 DiscordIngress(fileIngestor, runtimeScope) { conversationId, message, chat ->
-                    usecase.receiveNow(conversationId, message, chat)
+                    usecase.execute(
+                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
+                    )
                 }
 
             val channel = mock(MessageChannelUnion::class.java)
@@ -663,6 +667,7 @@ class DiscordAdapterTest {
                 sent += text
                 DiscordSentMessage("456789012345678901", 1_789_000_001)
             }
+            withTimeout(5_000) { scopeJob.children.toList().forEach { it.join() } }
 
             val id = ConversationId("123456789012345678", "")
             val state = store.load(id)
@@ -705,7 +710,6 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    chatSubscriptions = InMemoryChatSessions().chatSubscriptions,
                     sessions = manager,
                     participation =
                         TurnParticipation(
@@ -724,19 +728,22 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
-                    users = usersService(),
-                    projects = Projects(projects, ChatPlatform.DISCORD),
                 )
-            val scope = SidekickCoroutineScope()
+            val scopeJob = SupervisorJob()
+            val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
                     IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
-                    coordinator,
+                    InMemoryChatSessions().chatSubscriptions,
+                    Projects(projects, ChatPlatform.DISCORD),
+                    usersService(),
                 )
             val sent = mutableListOf<String>()
             val ingress =
                 DiscordIngress(fileIngestor, runtimeScope) { conversationId, message, chat ->
-                    usecase.receiveNow(conversationId, message, chat)
+                    usecase.execute(
+                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
+                    )
                 }
 
             ingress.receive(
@@ -750,6 +757,7 @@ class DiscordAdapterTest {
                 sent += text
                 DiscordSentMessage("456789012345678901", 1_789_000_001)
             }
+            withTimeout(5_000) { scopeJob.children.toList().forEach { it.join() } }
 
             val id = ConversationId("123456789012345678", "234567890123456789")
             val state = store.load(id)

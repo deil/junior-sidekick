@@ -285,7 +285,11 @@ class DiscordConfiguration {
                 ChatFileIngestor(virtualPathsFactory, imageSummarizer),
                 scope,
                 renderer = renderer,
-                receive = incoming::receive,
+                receive = { conversationId, message, chat ->
+                    incoming.execute(
+                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
+                    )
+                },
             )
         val listener =
             object : ListenerAdapter() {

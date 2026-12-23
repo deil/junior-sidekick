@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.application.chat
 
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
@@ -34,7 +35,8 @@ class IncomingMessageQueue
 internal constructor(
     private val scope: SidekickCoroutineScope,
     private val messages: IncomingMessagesRepository,
-    private val handleBatch: suspend (IncomingBatch, ChatPlatformAdapter, SteeringInbox) -> Unit,
+    private val handleBatch:
+        suspend (ConversationId, IncomingBatch, ChatPlatformAdapter, SteeringInbox) -> Unit,
 ) {
     @Autowired
     constructor(
@@ -44,25 +46,28 @@ internal constructor(
     ) : this(
         scope,
         messages,
-        { batch, chat, inbox -> turnCoordinator.run(TurnTrigger.Incoming(batch, chat), inbox) },
+        { conversationId, batch, chat, inbox ->
+            turnCoordinator.run(TurnTrigger.Incoming(conversationId, batch, chat), inbox)
+        },
     )
 
     private val activeConsumers = mutableMapOf<BatchKey, ConsumerState>()
     private val mutex = Mutex()
 
     suspend fun enqueue(
-        conversationId: ChatConversationId,
+        chatConversationId: ChatConversationId,
+        conversationId: ConversationId,
         message: IncomingMessage,
         chat: ChatPlatformAdapter,
     ) {
         log.debug(
             "{} @{}: {}",
-            conversationId.logLabel(),
+            chatConversationId.logLabel(),
             message.sender.username,
             message.text,
         )
 
-        val key = batchKeyFor(conversationId, message)
+        val key = batchKeyFor(chatConversationId, message)
 
         mutex.withLock {
             if (
@@ -78,7 +83,7 @@ internal constructor(
                 return
             messages.append(key, message)
             if (!activeConsumers.containsKey(key)) {
-                val consumer = ConsumerState(chat)
+                val consumer = ConsumerState(conversationId, chat)
                 activeConsumers[key] = consumer
                 startQueueConsumer(key, consumer)
             }
@@ -139,7 +144,12 @@ internal constructor(
 
                     try {
                         currentCoroutineContext().ensureActive()
-                        handleBatch(IncomingBatch(key.conversationId, batch), consumer.chat, inbox)
+                        handleBatch(
+                            consumer.conversationId,
+                            IncomingBatch(key.conversationId, batch),
+                            consumer.chat,
+                            inbox,
+                        )
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -173,7 +183,10 @@ internal constructor(
             conversationId.channelId == channelId &&
             this.threadId == threadId
 
-    private class ConsumerState(val chat: ChatPlatformAdapter) {
+    private class ConsumerState(
+        val conversationId: ConversationId,
+        val chat: ChatPlatformAdapter,
+    ) {
         @Volatile var stopRequested = false
     }
 

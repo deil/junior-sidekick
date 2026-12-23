@@ -1,5 +1,8 @@
 package com.github.uncomplexco.sidekick.testing
 
+import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteConfiguration
+import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteUsersRepository
+import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.core.User
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.ports.UsersRepository
@@ -26,3 +29,9 @@ class NoOpUsersRepository : UsersRepository {
 }
 
 fun usersService(): UsersService = UsersService(InMemoryUsersRepository())
+
+fun sqliteUsersRepository(config: AgentConfig): SqliteUsersRepository {
+    val configuration = SqliteConfiguration()
+    val source = configuration.sidekickDataSource(config)
+    return SqliteUsersRepository(configuration.sidekickJdbcClient(source))
+}

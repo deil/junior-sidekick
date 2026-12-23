@@ -30,21 +30,16 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
-import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
-import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
-import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.testAutomation
-import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.Instant
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -64,9 +59,6 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
-    private val chatSessions = InMemoryChatSessions()
-    private val threadSource = SubscriptionSource("slack:Thread", "C123:thread")
-
     private fun testQueue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
         IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
 
@@ -111,7 +103,6 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -119,8 +110,6 @@ class TurnCoordinatorTest {
                         successfulResult()
                     },
                     StubSkillsCatalog(),
-                    usersService(),
-                    projectsService(),
                 )
             val chat = chat(replies, lifecycle, ingestedFiles = ingested)
 
@@ -149,7 +138,6 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -157,8 +145,6 @@ class TurnCoordinatorTest {
                         successfulResult()
                     },
                     StubSkillsCatalog(),
-                    usersService(),
-                    projectsService(),
                 )
             val chat = chat(replies, mutableListOf())
             coordinator.runIncoming(ChatConversationId("C123", "thread"), incoming(1), chat)
@@ -202,7 +188,6 @@ class TurnCoordinatorTest {
                 val executed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -210,8 +195,6 @@ class TurnCoordinatorTest {
                             successfulResult()
                         },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
 
                 coordinator.run(
@@ -246,7 +229,6 @@ class TurnCoordinatorTest {
                     val chat = chat(replies, mutableListOf(), outputEvents = events)
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { _, _, _ ->
@@ -256,8 +238,6 @@ class TurnCoordinatorTest {
                                 TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
                             },
                             StubSkillsCatalog(),
-                            usersService(),
-                            projectsService(),
                         )
                     val execution = async {
                         coordinator.runIncoming(
@@ -288,10 +268,6 @@ class TurnCoordinatorTest {
                         events,
                     )
                     val conversation = ConversationId("C123", "thread")
-                    assertEquals(
-                        setOf("C123:thread"),
-                        chatSessions.subscriptions.findSessionUids(threadSource),
-                    )
                     assertStoppedMessages(store.load(conversation).messages)
                 }
             }
@@ -305,7 +281,6 @@ class TurnCoordinatorTest {
             val replies = mutableListOf<String>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { _, _, steer ->
@@ -315,13 +290,12 @@ class TurnCoordinatorTest {
                         else successfulResult()
                     },
                     StubSkillsCatalog(),
-                    usersService(),
-                    projectsService(),
                 )
 
             // Act
             coordinator.run(
                 TurnTrigger.Incoming(
+                    ConversationId("C123", "thread"),
                     IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                     chat(replies, mutableListOf()),
                 ),
@@ -343,13 +317,10 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> successfulResult() },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
                 val inbox =
                     object : SteeringInbox {
@@ -362,6 +333,7 @@ class TurnCoordinatorTest {
                 // Act
                 coordinator.run(
                     TurnTrigger.Incoming(
+                        ConversationId("C123", "thread"),
                         IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                         chat(replies, mutableListOf()),
                     ),
@@ -414,7 +386,6 @@ class TurnCoordinatorTest {
                     TurnParticipation(config, DeterministicParticipationClassifier(), classifier)
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation,
                         AgentTurnExecutor { turn, _, steer ->
@@ -428,8 +399,6 @@ class TurnCoordinatorTest {
                             successfulResult()
                         },
                         StubSkillsCatalog(reviewSkills()),
-                        usersService(),
-                        projectsService(),
                     )
                 val chat =
                     chat(
@@ -441,15 +410,16 @@ class TurnCoordinatorTest {
                 SidekickCoroutineScope().use { scope ->
                     val queue = testQueue(scope, coordinator)
                     val conversation = ChatConversationId("C123", "thread")
+                    val sessionId = ConversationId("C123", "thread")
 
                     // Act
-                    queue.enqueue(conversation, incoming(1), chat)
+                    queue.enqueue(conversation, sessionId, incoming(1), chat)
                     val initial = started.receive()
-                    steeringMessages().forEach { queue.enqueue(conversation, it, chat) }
+                    steeringMessages().forEach { queue.enqueue(conversation, sessionId, it, chat) }
                     drain.complete(Unit)
                     val steered = updated.receive()
                     assertSteeredInput(initial, steered)
-                    queue.enqueue(conversation, incoming(4), chat)
+                    queue.enqueue(conversation, sessionId, incoming(4), chat)
                     finish.complete(Unit)
                     assertEquals(listOf("m4"), started.receive().messages.map { it.id })
                     completed.await()
@@ -482,7 +452,6 @@ class TurnCoordinatorTest {
                     }
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, steer ->
@@ -490,14 +459,13 @@ class TurnCoordinatorTest {
                             successfulResult()
                         },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
 
                 // Act
                 assertFailsWith<IllegalStateException> {
                     coordinator.run(
                         TurnTrigger.Incoming(
+                            ConversationId("C123", "thread"),
                             IncomingBatch(
                                 ChatConversationId("C123", "thread"),
                                 listOf(incoming(1)),
@@ -536,7 +504,6 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { initial, _, steer ->
@@ -545,13 +512,12 @@ class TurnCoordinatorTest {
                             successfulResult()
                         },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
 
                 // Act
                 coordinator.run(
                     TurnTrigger.Incoming(
+                        ConversationId("C123", "thread"),
                         IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                         chat(replies, mutableListOf()),
                     ),
@@ -679,7 +645,6 @@ class TurnCoordinatorTest {
             val seen = mutableListOf<List<String>>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -691,8 +656,6 @@ class TurnCoordinatorTest {
                         )
                     },
                     StubSkillsCatalog(),
-                    usersService(),
-                    projectsService(),
                 )
             val messages =
                 (1..2).map { index ->
@@ -708,6 +671,7 @@ class TurnCoordinatorTest {
             // Act
             coordinator.run(
                 TurnTrigger.Incoming(
+                    ConversationId("C123", "thread"),
                     IncomingBatch(ChatConversationId("C123", "thread"), messages),
                     chat(mutableListOf(), mutableListOf(), messageLifecycle = events),
                 )
@@ -740,7 +704,6 @@ class TurnCoordinatorTest {
                 val observed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -748,8 +711,6 @@ class TurnCoordinatorTest {
                             successfulResult()
                         },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
                 val messages =
                     (1..2).map { index ->
@@ -773,6 +734,7 @@ class TurnCoordinatorTest {
                 // Act
                 coordinator.run(
                     TurnTrigger.Incoming(
+                        ConversationId("C123", "thread"),
                         IncomingBatch(ChatConversationId("C123", "thread"), messages),
                         chat(mutableListOf(), mutableListOf()),
                     )
@@ -793,78 +755,6 @@ class TurnCoordinatorTest {
                 )
             }
 
-        @ParameterizedTest
-        @ValueSource(booleans = [true, false])
-        fun `latest mention or unsubscribe determines one outcome for every batch input`(
-            unsubscribeLast: Boolean
-        ) = runBlocking {
-            // Arrange
-            val config = config()
-            val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-            val sessions = conversationManager(config, store)
-            val replies = mutableListOf<String>()
-            val events = mutableListOf<Pair<String, String>>()
-            val runs = mutableListOf<List<String>>()
-            val coordinator =
-                TurnCoordinator(
-                    chatSessions.chatSubscriptions,
-                    sessions,
-                    participation(config),
-                    AgentTurnExecutor { turn, _, _ ->
-                        runs += turn.messages.map { it.id }
-                        TurnExecutionResult.Completed(
-                            AgentResponse("done"),
-                            AgentStats("normal", AgentUsageStats()),
-                        )
-                    },
-                    StubSkillsCatalog(),
-                    usersService(),
-                    projectsService(),
-                )
-            val mention = incoming(if (unsubscribeLast) 1 else 2)
-            val unsubscribe =
-                incoming(
-                    if (unsubscribeLast) 2 else 1,
-                    "unsubscribe",
-                    IncomingMessageType.PASSIVE_MESSAGE,
-                )
-
-            // Act
-            coordinator.run(
-                TurnTrigger.Incoming(
-                    IncomingBatch(
-                        ChatConversationId("C123", "thread"),
-                        listOf(mention, unsubscribe),
-                    ),
-                    chat(replies, mutableListOf(), messageLifecycle = events),
-                )
-            )
-
-            // Assert
-            val saved = store.load(ConversationId("C123", "thread"))
-            val users = saved.messages.filter { it.role == SessionMessageRole.USER }
-            assertEquals(listOf("m1", "m2"), users.map { it.id })
-            assertEquals(listOf(mention.id), users.filter { it.explicitMention }.map { it.id })
-            assertEquals(
-                if (unsubscribeLast) emptySet() else setOf("C123:thread"),
-                chatSessions.subscriptions.findSessionUids(threadSource),
-            )
-            assertEquals(listOf(!unsubscribeLast, !unsubscribeLast), users.map { it.replied })
-            assertEquals(1, replies.size)
-            assertEquals(if (unsubscribeLast) 0 else 1, runs.size)
-            if (unsubscribeLast) {
-                assertEquals(
-                    listOf("UNSUBSCRIBE_COMMAND", "UNSUBSCRIBE_COMMAND"),
-                    users.map { it.skippedReason },
-                )
-                assertEquals(emptyList(), events)
-                assertEquals(0, saved.messages.count { it.role == SessionMessageRole.ASSISTANT })
-            } else {
-                assertEquals(listOf(listOf("m1", "m2")), runs)
-                assertEquals(1, saved.messages.count { it.role == SessionMessageRole.ASSISTANT })
-            }
-        }
-
         @Test
         fun `all acknowledgment batch is recorded and skipped without a reply or reactions`() =
             runBlocking {
@@ -873,8 +763,6 @@ class TurnCoordinatorTest {
                 val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
                 val sessions = conversationManager(config, store)
                 val conversation = ConversationId("C123", "thread")
-                chatSessions.sessions.insert("C123:thread", null, Instant.EPOCH)
-                chatSessions.subscriptions.subscribe("C123:thread", threadSource)
                 sessions.recordIncomingMessages(
                     conversation,
                     false,
@@ -895,18 +783,16 @@ class TurnCoordinatorTest {
                 val events = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> error("Skipped batch must not execute") },
                         StubSkillsCatalog(),
-                        usersService(),
-                        projectsService(),
                     )
 
                 // Act
                 coordinator.run(
                     TurnTrigger.Incoming(
+                        conversation,
                         IncomingBatch(
                             ChatConversationId("C123", "thread"),
                             listOf(
@@ -946,7 +832,6 @@ class TurnCoordinatorTest {
                     val blockedCompleted = CompletableDeferred<Unit>()
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -959,8 +844,6 @@ class TurnCoordinatorTest {
                                 successfulResult()
                             },
                             StubSkillsCatalog(),
-                            usersService(),
-                            projectsService(),
                         )
                     SidekickCoroutineScope().use { scope ->
                         val queue = testQueue(scope, coordinator)
@@ -978,9 +861,19 @@ class TurnCoordinatorTest {
                             )
 
                         // Act
-                        queue.enqueue(ChatConversationId("C123", "blocked"), incoming(1), blocked)
+                        queue.enqueue(
+                            ChatConversationId("C123", "blocked"),
+                            ConversationId("C123", "blocked"),
+                            incoming(1),
+                            blocked,
+                        )
                         started.await()
-                        queue.enqueue(ChatConversationId("C123", "other"), incoming(2), other)
+                        queue.enqueue(
+                            ChatConversationId("C123", "other"),
+                            ConversationId("C123", "other"),
+                            incoming(2),
+                            other,
+                        )
                         otherCompleted.await()
 
                         // Assert
@@ -1013,7 +906,6 @@ class TurnCoordinatorTest {
                     val replies = mutableListOf<String>()
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -1022,8 +914,6 @@ class TurnCoordinatorTest {
                                 successfulResult()
                             },
                             StubSkillsCatalog(),
-                            usersService(),
-                            projectsService(),
                         )
                     val chat =
                         chat(
@@ -1032,17 +922,18 @@ class TurnCoordinatorTest {
                             onCompleted = { if (it.id == "m4") completed.complete(Unit) },
                         )
                     val conversation = ChatConversationId("C123", "thread")
+                    val sessionId = ConversationId("C123", "thread")
                     SidekickCoroutineScope().use { scope ->
                         val queue = testQueue(scope, coordinator)
 
                         // Act / Assert
-                        queue.enqueue(conversation, incoming(1), chat)
+                        queue.enqueue(conversation, sessionId, incoming(1), chat)
                         assertEquals(listOf("m1"), observed.receive())
-                        queue.enqueue(conversation, incoming(2), chat)
-                        queue.enqueue(conversation, incoming(3), chat)
+                        queue.enqueue(conversation, sessionId, incoming(2), chat)
+                        queue.enqueue(conversation, sessionId, incoming(3), chat)
                         proceed.send(Unit)
                         assertEquals(listOf("m2", "m3"), observed.receive())
-                        queue.enqueue(conversation, incoming(4), chat)
+                        queue.enqueue(conversation, sessionId, incoming(4), chat)
                         proceed.send(Unit)
                         assertEquals(listOf("m4"), observed.receive())
                         proceed.send(Unit)
@@ -1088,7 +979,6 @@ class TurnCoordinatorTest {
         val seenConversationIds = mutableListOf<ConversationId>()
         val executor =
             TurnCoordinator(
-                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1102,8 +992,6 @@ class TurnCoordinatorTest {
                         )
                     },
                 skills = StubSkillsCatalog(),
-                users = usersService(),
-                projects = projectsService(),
             )
         val automation = testAutomation()
         val first = ConversationId("C123", "scheduled_32_first")
@@ -1154,7 +1042,6 @@ class TurnCoordinatorTest {
         val statusLines = mutableListOf<String?>()
         val executor =
             TurnCoordinator(
-                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1162,8 +1049,6 @@ class TurnCoordinatorTest {
                         error("OpenRouter API error: 429 Too Many Requests")
                     },
                 skills = StubSkillsCatalog(),
-                users = usersService(),
-                projects = projectsService(),
             )
         val chat = chat(replies, lifecycle, statusLines)
         val message =
@@ -1206,7 +1091,6 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1225,8 +1109,6 @@ class TurnCoordinatorTest {
                         )
                     },
                 skills = StubSkillsCatalog(),
-                users = usersService(),
-                projects = projectsService(),
             )
         val chat =
             object : ChatPlatformAdapter {
@@ -1312,13 +1194,10 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
-                users = usersService(),
-                projects = projectsService(),
             )
         val message =
             IncomingMessage(
@@ -1337,41 +1216,6 @@ class TurnCoordinatorTest {
         )
 
         // Assert
-        assertEquals(emptyList(), lifecycle)
-    }
-
-    @Test
-    fun `posts unsubscribe notification without marking message as processing`() = runBlocking {
-        // Arrange
-        val config = config()
-        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-        val manager = conversationManager(config, store)
-        val replies = mutableListOf<String>()
-        val lifecycle = mutableListOf<String>()
-        val executor =
-            TurnCoordinator(
-                chatSubscriptions = chatSessions.chatSubscriptions,
-                sessions = manager,
-                participation = participation(config),
-                agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
-                skills = StubSkillsCatalog(),
-                users = usersService(),
-                projects = projectsService(),
-            )
-        val message =
-            IncomingMessage(
-                id = "1700000000.002",
-                createdAtMs = 1,
-                sender = MessageAuthor(username = "U123", fullName = "User"),
-                text = "<@USIDEKICK> unsubscribe",
-                type = IncomingMessageType.EXPLICIT_MENTION,
-            )
-
-        // Act
-        executor.runIncoming(ChatConversationId("C123"), message, chat(replies, lifecycle))
-
-        // Assert
-        assertEquals(listOf("Unsubscribed. Mention me to resume"), replies)
         assertEquals(emptyList(), lifecycle)
     }
 
@@ -1478,8 +1322,11 @@ class TurnCoordinatorTest {
         message: IncomingMessage,
         chat: ChatPlatformAdapter,
     ) {
+        val sessionId =
+            ConversationId(conversationId.channelId, conversationId.threadId ?: message.id)
         run(
             TurnTrigger.Incoming(
+                sessionId,
                 IncomingBatch(
                     conversationId = conversationId,
                     messages = listOf(message),

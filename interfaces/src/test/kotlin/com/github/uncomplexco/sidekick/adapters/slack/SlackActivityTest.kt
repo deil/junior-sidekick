@@ -228,7 +228,6 @@ class SlackActivityTest {
             )
         private val coordinator =
             TurnCoordinator(
-                InMemoryChatSessions().chatSubscriptions,
                 sessions,
                 TurnParticipation(
                     config,
@@ -249,12 +248,16 @@ class SlackActivityTest {
                         )
                 },
                 StubSkillsCatalog(),
-                usersService(),
-                projectsService(),
             )
         private val queue =
             IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
-        private val incoming = ReceiveChatMessageUsecase(queue, coordinator)
+        private val incoming =
+            ReceiveChatMessageUsecase(
+                queue,
+                InMemoryChatSessions().chatSubscriptions,
+                projectsService(),
+                usersService(),
+            )
         private val eventExecutor = SlackEventExecutor()
         private val stopHandler = slackStopHandler(queue, HandledEventsDeduper(), eventExecutor)
         private val fileIngestor =
@@ -276,23 +279,25 @@ class SlackActivityTest {
                         it.channelId = CHANNEL
                         it.botUserId = "UBOT"
                     }
-            incoming.receive(
-                ChatConversationId(CHANNEL, THREAD),
-                IncomingMessage(
-                    "m$index",
-                    index.toLong(),
-                    MessageAuthor("user", "User"),
-                    "request $index",
-                    IncomingMessageType.ASSISTANT_MESSAGE,
-                ),
-                SlackChatPlatformAdapter(
-                    context,
-                    ChatThreadId(THREAD, true),
-                    { emptyList() },
-                    fileIngestor,
-                    scope,
-                    SlackApiClientImpl().forClient { context.client() },
-                ),
+            incoming.execute(
+                ReceiveChatMessageUsecase.Command(
+                    ChatConversationId(CHANNEL, THREAD),
+                    IncomingMessage(
+                        "m$index",
+                        index.toLong(),
+                        MessageAuthor("user", "User"),
+                        "request $index",
+                        IncomingMessageType.ASSISTANT_MESSAGE,
+                    ),
+                    SlackChatPlatformAdapter(
+                        context,
+                        ChatThreadId(THREAD, true),
+                        { emptyList() },
+                        fileIngestor,
+                        scope,
+                        SlackApiClientImpl().forClient { context.client() },
+                    ),
+                )
             )
         }
 

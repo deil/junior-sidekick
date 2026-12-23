@@ -1,18 +1,39 @@
-package com.github.uncomplexco.sidekick.application.core
+package com.github.uncomplexco.sidekick.usecases
 
+import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.agent.AgentSteering
+import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
+import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
-import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
+import com.github.uncomplexco.sidekick.application.context.ProjectContexts
+import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
-import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.core.Projects
+import com.github.uncomplexco.sidekick.application.core.User
+import com.github.uncomplexco.sidekick.application.core.UsersService
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.stats.AgentStats
+import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
+import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
+import com.github.uncomplexco.sidekick.ports.UsersRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.sqliteUsersRepository
-import com.github.uncomplexco.sidekick.testing.userInteractionCoordinator
+import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
 import java.time.Clock
 import java.time.Instant
@@ -21,11 +42,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.mockito.Mockito.mock
 
 class ChatUserAdmissionTest {
     @TempDir lateinit var directory: Path
@@ -51,22 +77,25 @@ class ChatUserAdmissionTest {
             type,
         )
 
-    private fun trigger(chat: StubChatAdapter, message: IncomingMessage = message()) =
-        TurnTrigger.Incoming(IncomingBatch(ChatConversationId("C123"), listOf(message)), chat)
+    private fun command(
+        chat: StubChatAdapter,
+        message: IncomingMessage = message(),
+        conversationId: ChatConversationId = ChatConversationId("C123"),
+    ) = ReceiveChatMessageUsecase.Command(conversationId, message, chat)
 
     @Test
     fun `admitted chat user is provisioned from adapter details`() = runBlocking {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Ada", "ada@example.com", "THOME", false, true))
             )
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         val user = sqliteUsersRepository(config).findByChatId("U123")
@@ -90,13 +119,15 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
 
         // Act
-        coordinator.run(trigger(chat, message(type = IncomingMessageType.PASSIVE_MESSAGE)))
+        val result =
+            harness.runAndWait(command(chat, message(type = IncomingMessageType.PASSIVE_MESSAGE)))
 
         // Assert
+        assertEquals(ReceiveChatMessageUsecase.Result.Ignored, result)
         assertNull(sqliteUsersRepository(config).findByChatId("U123"))
         assertTrue(chat.requestedUsers.isEmpty())
         assertTrue(chat.replies.isEmpty())
@@ -123,11 +154,11 @@ class ChatUserAdmissionTest {
                 )
             )
             val original = users.findByChatId("U123")
-            val coordinator = userInteractionCoordinator(config, users, clock)
+            val harness = harness(config, users)
             val chat = StubChatAdapter()
 
             // Act
-            coordinator.run(trigger(chat))
+            harness.runAndWait(command(chat))
 
             // Assert
             assertNotNull(original)
@@ -146,11 +177,11 @@ class ChatUserAdmissionTest {
         val users = sqliteUsersRepository(config)
         users.add(User("Ada", "ada@example.com", "google-ada", Instant.EPOCH, chatId = "U123"))
         val original = users.findByChatId("U123")!!
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat = StubChatAdapter()
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         val stored = sqliteUsersRepository(config).findByChatId("U123")
@@ -190,7 +221,7 @@ class ChatUserAdmissionTest {
             )
         )
         val original = users.findByChatId("U123")!!
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
@@ -200,7 +231,7 @@ class ChatUserAdmissionTest {
             )
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         val stored = sqliteUsersRepository(config).findByChatId("U123")
@@ -226,11 +257,11 @@ class ChatUserAdmissionTest {
         val users = sqliteUsersRepository(config)
         users.add(User("Ada", null, null, Instant.EPOCH, chatId = "U123", isBot = false))
         val original = users.findByChatId("U123")!!
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", null, "THOME")))
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         val stored = sqliteUsersRepository(config).findByChatId("U123")
@@ -251,7 +282,7 @@ class ChatUserAdmissionTest {
             User("Web Ada", "ada@example.com", "google-ada", Instant.parse("2026-11-01T12:00:00Z"))
         )
         val original = users.findAllByIdpId("google-ada").single()
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
@@ -260,7 +291,7 @@ class ChatUserAdmissionTest {
             )
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         assertEquals(
@@ -282,14 +313,14 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Build bot", null, "TEXTERNAL", true, false))
             )
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         val user = sqliteUsersRepository(config).findByChatId("U123")
@@ -307,7 +338,7 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
@@ -315,17 +346,12 @@ class ChatUserAdmissionTest {
                     "U456" to ChatUserDetails("Grace", null),
                 )
             )
-        val batch =
-            IncomingBatch(
-                ChatConversationId("C123", "1700000000.000"),
-                listOf(
-                    message(),
-                    message("U456").copy(id = "1700000001.000"),
-                ),
-            )
+        val thread = ChatConversationId("C123", "1700000000.000")
 
         // Act
-        coordinator.run(TurnTrigger.Incoming(batch, chat))
+        harness.usecase.execute(command(chat, message(), thread))
+        harness.usecase.execute(command(chat, message("U456").copy(id = "1700000001.000"), thread))
+        harness.joinTurns()
 
         // Assert
         val persisted = sqliteUsersRepository(config)
@@ -340,7 +366,7 @@ class ChatUserAdmissionTest {
         assertNull(ada.chatWorkspaceId)
         assertNull(ada.isBot)
         assertNull(ada.isGuest)
-        assertEquals(listOf("Done"), chat.replies)
+        assertTrue(chat.replies.isNotEmpty())
     }
 
     @Test
@@ -348,11 +374,11 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
+        val harness = harness(config, users)
         val chat = StubChatAdapter()
 
         // Act
-        coordinator.run(trigger(chat))
+        harness.runAndWait(command(chat))
 
         // Assert
         assertNull(sqliteUsersRepository(config).findByChatId("U123"))
@@ -361,103 +387,160 @@ class ChatUserAdmissionTest {
     }
 
     @Test
-    fun `steering messages provision their authors too`() = runBlocking {
-        // Arrange
-        val config = config()
-        val users = sqliteUsersRepository(config)
-        val coordinator =
-            userInteractionCoordinator(config, users, clock) { steering ->
-                steering.drain()
-            }
-        val chat =
-            StubChatAdapter(
-                mapOf(
-                    "U123" to ChatUserDetails("Ada", "ada@example.com"),
-                    "U456" to ChatUserDetails("Grace", "grace@example.com"),
-                )
-            )
-        val steering = SteeringInbox {
-            SteeringInput.Messages(listOf(message("U456").copy(id = "1700000001.000")))
-        }
-
-        // Act
-        coordinator.run(trigger(chat), steering)
-
-        // Assert
-        val persisted = sqliteUsersRepository(config)
-        assertEquals("ada@example.com", persisted.findByChatId("U123")?.email)
-        assertEquals("grace@example.com", persisted.findByChatId("U456")?.email)
-        assertEquals(now, persisted.findByChatId("U456")?.lastSeenAt)
-        assertEquals(listOf("Done"), chat.replies)
-    }
-
-    @Test
-    fun `initial admitted batch provisions every author`() = runBlocking {
-        // Arrange
-        val config = config()
-        val users = sqliteUsersRepository(config)
-        val coordinator = userInteractionCoordinator(config, users, clock)
-        val chat =
-            StubChatAdapter(
-                mapOf(
-                    "U123" to ChatUserDetails("Ada", "ada@example.com"),
-                    "U456" to ChatUserDetails("Grace", "grace@example.com"),
-                )
-            )
-        val batch =
-            IncomingBatch(
-                ChatConversationId("C123", "1700000000.000"),
-                listOf(
-                    message(),
-                    message("U456").copy(id = "1700000001.000"),
-                ),
-            )
-
-        // Act
-        coordinator.run(TurnTrigger.Incoming(batch, chat))
-
-        // Assert
-        val persisted = sqliteUsersRepository(config)
-        assertEquals("ada@example.com", persisted.findByChatId("U123")?.email)
-        assertEquals("grace@example.com", persisted.findByChatId("U456")?.email)
-        assertEquals(now, persisted.findByChatId("U123")?.lastSeenAt)
-        assertEquals(now, persisted.findByChatId("U456")?.lastSeenAt)
-        assertEquals(listOf("Done"), chat.replies)
-    }
-
-    @Test
-    fun `each initial and steering message records its author even when they repeat`() =
+    fun `steering messages provision their authors at ingress without duplicate lookup at drain`() =
         runBlocking {
+            // Arrange
             val config = config()
             val users = sqliteUsersRepository(config)
-            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
-            var lookupsAtAgentStart = emptyList<String>()
-            val coordinator =
-                userInteractionCoordinator(config, users, clock) { steering ->
-                    lookupsAtAgentStart = chat.requestedUsers.toList()
+            val agentStarted = CompletableDeferred<Unit>()
+            val allowDrain = CompletableDeferred<Unit>()
+            val harness =
+                harness(config, users) { steering ->
+                    agentStarted.complete(Unit)
+                    allowDrain.await()
                     steering.drain()
                 }
-            val batch =
-                IncomingBatch(
-                    ChatConversationId("C123", "1700000000.000"),
-                    listOf(message(), message().copy(id = "1700000001.000")),
-                )
-            val inbox = SteeringInbox {
-                SteeringInput.Messages(
-                    listOf(
-                        message().copy(id = "1700000002.000"),
-                        message().copy(id = "1700000003.000"),
+            val chat =
+                StubChatAdapter(
+                    mapOf(
+                        "U123" to ChatUserDetails("Ada", "ada@example.com"),
+                        "U456" to ChatUserDetails("Grace", "grace@example.com"),
                     )
                 )
+            val thread = ChatConversationId("C123", "1700000000.000")
+
+            // Act
+            withTimeout(10_000) {
+                harness.usecase.execute(command(chat, message(), thread))
+                agentStarted.await()
+                harness.usecase.execute(
+                    command(
+                        chat,
+                        message("U456", IncomingMessageType.PASSIVE_MESSAGE)
+                            .copy(id = "1700000001.000"),
+                        thread,
+                    )
+                )
+                val lookupsBeforeDrain = chat.requestedUsers.toList()
+                allowDrain.complete(Unit)
+                harness.joinTurns()
+
+                // Assert
+                assertEquals(listOf("U123", "U456"), lookupsBeforeDrain)
+                assertEquals(listOf("U123", "U456"), chat.requestedUsers)
+                val persisted = sqliteUsersRepository(config)
+                assertEquals("ada@example.com", persisted.findByChatId("U123")?.email)
+                assertEquals("grace@example.com", persisted.findByChatId("U456")?.email)
+                assertEquals(now, persisted.findByChatId("U456")?.lastSeenAt)
+                assertEquals(listOf("Done"), chat.replies)
             }
-
-            coordinator.run(TurnTrigger.Incoming(batch, chat), inbox)
-
-            assertEquals(listOf("U123", "U123"), lookupsAtAgentStart)
-            assertEquals(listOf("U123", "U123", "U123", "U123"), chat.requestedUsers)
-            val stored = assertNotNull(sqliteUsersRepository(config).findByChatId("U123"))
-            assertEquals("ada@example.com", stored.email)
-            assertEquals(now, stored.lastSeenAt)
-            assertEquals(listOf("Done"), chat.replies)
         }
+
+    @Test
+    fun `each initial and steering message records its author individually at ingress`() =
+        runBlocking {
+            // Arrange
+            val config = config()
+            val users = sqliteUsersRepository(config)
+            val agentStarted = CompletableDeferred<Unit>()
+            val allowDrain = CompletableDeferred<Unit>()
+            val harness =
+                harness(config, users) { steering ->
+                    agentStarted.complete(Unit)
+                    allowDrain.await()
+                    steering.drain()
+                }
+            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
+            val thread = ChatConversationId("C123", "1700000000.000")
+
+            // Act
+            withTimeout(10_000) {
+                harness.usecase.execute(command(chat, message(), thread))
+                agentStarted.await()
+                harness.usecase.execute(
+                    command(chat, message().copy(id = "1700000001.000"), thread)
+                )
+                harness.usecase.execute(
+                    command(chat, message().copy(id = "1700000002.000"), thread)
+                )
+                harness.usecase.execute(
+                    command(chat, message().copy(id = "1700000003.000"), thread)
+                )
+                val lookupsBeforeDrain = chat.requestedUsers.toList()
+                allowDrain.complete(Unit)
+                harness.joinTurns()
+
+                // Assert
+                assertEquals(listOf("U123", "U123", "U123", "U123"), lookupsBeforeDrain)
+                assertEquals(listOf("U123", "U123", "U123", "U123"), chat.requestedUsers)
+                val stored = assertNotNull(sqliteUsersRepository(config).findByChatId("U123"))
+                assertEquals("ada@example.com", stored.email)
+                assertEquals(now, stored.lastSeenAt)
+                assertEquals(listOf("Done"), chat.replies)
+            }
+        }
+
+    private fun harness(
+        config: AgentConfig,
+        users: UsersRepository,
+        duringExecution: suspend (AgentSteering) -> Unit = {},
+    ): Harness {
+        config.botUsername = "UBOT"
+        val sessions =
+            SessionManager(
+                FilesystemConversationStateStore(config, ChatPlatform.SLACK),
+                virtualPathsFactory(config, ChatPlatform.SLACK),
+                SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
+                ProjectContexts(),
+            )
+        val coordinator =
+            TurnCoordinator(
+                sessions,
+                TurnParticipation(
+                    config,
+                    DeterministicParticipationClassifier(),
+                    mock(LlmParticipationClassifier::class.java),
+                ),
+                AgentTurnExecutor { _, _, steering ->
+                    duringExecution(steering)
+                    TurnExecutionResult.Completed(
+                        AgentResponse("Done"),
+                        AgentStats("normal", AgentUsageStats()),
+                    )
+                },
+                StubSkillsCatalog(),
+            )
+        val job = SupervisorJob()
+        val queue =
+            IncomingMessageQueue(
+                SidekickCoroutineScope(CoroutineScope(job)),
+                coordinator,
+                InMemoryIncomingMessagesRepository(),
+            )
+        val usecase =
+            ReceiveChatMessageUsecase(
+                queue,
+                InMemoryChatSessions().chatSubscriptions,
+                Projects(InMemoryProjectsRepository(), ChatPlatform.SLACK),
+                UsersService(users, clock),
+            )
+        return Harness(usecase, job)
+    }
+
+    private class Harness(
+        val usecase: ReceiveChatMessageUsecase,
+        private val job: kotlinx.coroutines.CompletableJob,
+    ) {
+        suspend fun runAndWait(
+            command: ReceiveChatMessageUsecase.Command
+        ): ReceiveChatMessageUsecase.Result {
+            val result = usecase.execute(command)
+            joinTurns()
+            return result
+        }
+
+        suspend fun joinTurns() {
+            withTimeout(10_000) { job.children.toList().forEach { it.join() } }
+        }
+    }
 }

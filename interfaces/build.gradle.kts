@@ -30,6 +30,7 @@ dependencies {
 
     testImplementation(platform(libs.spring.boot.bom))
     testImplementation(testFixtures(project(":core")))
+    testImplementation(libs.spring.jdbc)
     testImplementation(libs.spring.boot.starter.webmvc.test)
     testImplementation(libs.spring.security.test)
     testImplementation(libs.kotlin.test.junit5)

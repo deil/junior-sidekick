@@ -175,7 +175,7 @@ class SlackEventFifoTest {
                             null,
                             "1700000013.000",
                             "U_CHANNEL_FILE",
-                            "channel file",
+                            "<@USIDEKICK> channel file",
                             "F2",
                             fileUrl,
                         )
@@ -197,7 +197,7 @@ class SlackEventFifoTest {
                     listOf(
                         IncomingMessageType.ASSISTANT_MESSAGE,
                         IncomingMessageType.ASSISTANT_MESSAGE,
-                        IncomingMessageType.PASSIVE_MESSAGE,
+                        IncomingMessageType.EXPLICIT_MENTION,
                     ),
                     recorded.map { it.type },
                 )
@@ -214,48 +214,83 @@ class SlackEventFifoTest {
         val allowSlowLookup = CountDownLatch(1)
         val agentStarted = CompletableDeferred<Unit>()
         val finishAgent = CompletableDeferred<Unit>()
-        Fixture(dir = dir, agentExecutor = stoppingAgent(agentStarted, finishAgent)).use { fixture
-            ->
-            fixture.slack.userDetails = { userId ->
-                if (userId == "U_STOP_SLOW") {
-                    slowLookupEntered.countDown()
-                    assertTrue(allowSlowLookup.await(5, TimeUnit.SECONDS))
-                }
-                okUser(userId)
-            }
-
-            // Act
-            val ackMessage =
-                fixture.send(
-                    assistantMessageJson(
-                        "D300",
-                        "1700000020.000",
-                        "1700000021.000",
-                        "U_STOP_SLOW",
-                        "long task",
-                    )
-                )
-            assertTrue(slowLookupEntered.await(5, TimeUnit.SECONDS))
-            val ackStop =
-                fixture.send(
-                    stopEventJson("D300", "1700000020.000", "1700000022.000", "U_STOP_SLOW")
-                )
-
-            // Assert
-            assertEquals(200, ackMessage.statusCode)
-            assertEquals(200, ackStop.statusCode)
-
-            allowSlowLookup.countDown()
-            fixture.awaitQueuedEvents()
-            await(agentStarted)
-            finishAgent.complete(Unit)
-            await(fixture.slack.replied)
-            await(fixture.slack.cleared)
-            assertEquals(
-                listOf("🫡 Stop received. Tools down."),
-                fixture.slack.replies.map { it.text },
+        var stopRequested: () -> Boolean = { false }
+        Fixture(
+                dir = dir,
+                agentExecutor =
+                    AgentTurnExecutor { _, _, steer ->
+                        stopRequested = steer::stopRequested
+                        agentStarted.complete(Unit)
+                        finishAgent.await()
+                        if (steer.stopRequested()) {
+                            TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
+                        } else {
+                            TurnExecutionResult.Completed(
+                                AgentResponse("Finished"),
+                                AgentStats("normal", AgentUsageStats()),
+                            )
+                        }
+                    },
             )
-        }
+            .use { fixture ->
+                fixture.slack.userDetails = { userId ->
+                    if (userId == "U_STOP_SLOW") {
+                        slowLookupEntered.countDown()
+                        assertTrue(allowSlowLookup.await(5, TimeUnit.SECONDS))
+                    }
+                    okUser(userId)
+                }
+                val ackInitial =
+                    fixture.send(
+                        assistantMessageJson(
+                            "D300",
+                            "1700000020.000",
+                            "1700000020.001",
+                            "U_STOP_INIT",
+                            "long task",
+                        )
+                    )
+                await(agentStarted)
+
+                // Act
+                val ackBlocked =
+                    fixture.send(
+                        assistantMessageJson(
+                            "D300",
+                            "1700000020.000",
+                            "1700000021.000",
+                            "U_STOP_SLOW",
+                            "queued before stop",
+                        )
+                    )
+                assertTrue(slowLookupEntered.await(5, TimeUnit.SECONDS))
+                val ackStop =
+                    fixture.send(
+                        stopEventJson("D300", "1700000020.000", "1700000022.000", "U_STOP_SLOW")
+                    )
+
+                // Assert
+                assertEquals(
+                    listOf(200, 200, 200),
+                    listOf(ackInitial, ackBlocked, ackStop).map { it.statusCode },
+                )
+                assertFalse(stopRequested())
+
+                allowSlowLookup.countDown()
+                fixture.awaitQueuedEvents()
+                assertEquals(
+                    listOf("1700000020.001", "1700000021.000"),
+                    fixture.appendedMessageIds(),
+                )
+                assertTrue(stopRequested())
+                finishAgent.complete(Unit)
+                await(fixture.slack.replied)
+                await(fixture.slack.cleared)
+                assertEquals(
+                    listOf("🫡 Stop received. Tools down."),
+                    fixture.slack.replies.map { it.text },
+                )
+            }
     }
 
     @Test
@@ -474,7 +509,6 @@ class SlackEventFifoTest {
             )
         private val coordinator =
             TurnCoordinator(
-                InMemoryChatSessions().chatSubscriptions,
                 sessions,
                 TurnParticipation(
                     config,
@@ -485,12 +519,16 @@ class SlackEventFifoTest {
                 ),
                 agentExecutor,
                 StubSkillsCatalog(),
-                usersService(),
-                projectsService(),
             )
         private val recorded = RecordingIncomingMessagesRepository()
         private val queue = IncomingMessageQueue(scope, coordinator, recorded)
-        private val receiveChatMessage = ReceiveChatMessageUsecase(queue, coordinator)
+        private val receiveChatMessage =
+            ReceiveChatMessageUsecase(
+                queue,
+                InMemoryChatSessions().chatSubscriptions,
+                projectsService(),
+                usersService(),
+            )
         private val fileIngestor =
             SlackFileIngestor(
                 "xoxb-test",
@@ -605,22 +643,6 @@ class SlackEventFifoTest {
                         }
                     )
             }
-
-        private fun stoppingAgent(
-            started: CompletableDeferred<Unit>,
-            finish: CompletableDeferred<Unit>,
-        ) = AgentTurnExecutor { _, _, steer ->
-            started.complete(Unit)
-            finish.await()
-            if (steer.stopRequested()) {
-                TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
-            } else {
-                TurnExecutionResult.Completed(
-                    AgentResponse("Finished"),
-                    AgentStats("normal", AgentUsageStats()),
-                )
-            }
-        }
 
         private fun withFileServer(block: (String) -> Unit) {
             val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

@@ -198,6 +198,9 @@ class DeterministicParticipationClassifier {
     }
 
     companion object {
+        fun isUnsubscribeCommand(text: String): Boolean =
+            UNSUBSCRIBE_COMMAND_RE.containsMatchIn(text)
+
         private val LEADING_SLACK_USER_MENTION_RE = Regex("^\\s*<@([A-Z0-9]+)>[\\s,:-]*")
         private val ACKNOWLEDGMENT_ONLY_RE =
             Regex(

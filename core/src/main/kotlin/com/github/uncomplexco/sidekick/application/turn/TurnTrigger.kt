@@ -9,6 +9,7 @@ sealed interface TurnTrigger {
     val chat: ChatPlatformAdapter
 
     data class Incoming(
+        val conversationId: ConversationId,
         val batch: IncomingBatch,
         override val chat: ChatPlatformAdapter,
     ) : TurnTrigger
