@@ -260,7 +260,7 @@ class TurnAdmissionTest {
         assertFailsWith<IllegalArgumentException> { trigger(policy, conversationId, messages) }
     }
 
-    private fun policy(): TurnAdmission = chatSessions.admission
+    private fun policy(): TurnAdmission = TurnAdmission(chatSessions.chatSubscriptions)
 
     private fun trigger(
         policy: TurnAdmission,

@@ -226,7 +226,7 @@ class SlackActivityTest {
             )
         private val coordinator =
             TurnCoordinator(
-                InMemoryChatSessions().admission,
+                InMemoryChatSessions().chatSubscriptions,
                 sessions,
                 TurnParticipation(
                     config,

@@ -111,7 +111,7 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.admission,
+                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -149,7 +149,7 @@ class TurnCoordinatorTest {
             val executed = mutableListOf<RecordedTurn>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.admission,
+                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -202,7 +202,7 @@ class TurnCoordinatorTest {
                 val executed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -246,7 +246,7 @@ class TurnCoordinatorTest {
                     val chat = chat(replies, mutableListOf(), outputEvents = events)
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.admission,
+                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { _, _, _ ->
@@ -305,7 +305,7 @@ class TurnCoordinatorTest {
             val replies = mutableListOf<String>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.admission,
+                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { _, _, steer ->
@@ -343,7 +343,7 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> successfulResult() },
@@ -414,7 +414,7 @@ class TurnCoordinatorTest {
                     TurnParticipation(config, DeterministicParticipationClassifier(), classifier)
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation,
                         AgentTurnExecutor { turn, _, steer ->
@@ -482,7 +482,7 @@ class TurnCoordinatorTest {
                     }
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, steer ->
@@ -536,7 +536,7 @@ class TurnCoordinatorTest {
                 val replies = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { initial, _, steer ->
@@ -679,7 +679,7 @@ class TurnCoordinatorTest {
             val seen = mutableListOf<List<String>>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.admission,
+                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -740,7 +740,7 @@ class TurnCoordinatorTest {
                 val observed = mutableListOf<RecordedTurn>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { turn, _, _ ->
@@ -807,7 +807,7 @@ class TurnCoordinatorTest {
             val runs = mutableListOf<List<String>>()
             val coordinator =
                 TurnCoordinator(
-                    chatSessions.admission,
+                    chatSessions.chatSubscriptions,
                     sessions,
                     participation(config),
                     AgentTurnExecutor { turn, _, _ ->
@@ -895,7 +895,7 @@ class TurnCoordinatorTest {
                 val events = mutableListOf<String>()
                 val coordinator =
                     TurnCoordinator(
-                        chatSessions.admission,
+                        chatSessions.chatSubscriptions,
                         sessions,
                         participation(config),
                         AgentTurnExecutor { _, _, _ -> error("Skipped batch must not execute") },
@@ -946,7 +946,7 @@ class TurnCoordinatorTest {
                     val blockedCompleted = CompletableDeferred<Unit>()
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.admission,
+                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -1013,7 +1013,7 @@ class TurnCoordinatorTest {
                     val replies = mutableListOf<String>()
                     val coordinator =
                         TurnCoordinator(
-                            chatSessions.admission,
+                            chatSessions.chatSubscriptions,
                             sessions,
                             participation(config),
                             AgentTurnExecutor { turn, _, _ ->
@@ -1088,7 +1088,7 @@ class TurnCoordinatorTest {
         val seenConversationIds = mutableListOf<ConversationId>()
         val executor =
             TurnCoordinator(
-                admission = chatSessions.admission,
+                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1154,7 +1154,7 @@ class TurnCoordinatorTest {
         val statusLines = mutableListOf<String?>()
         val executor =
             TurnCoordinator(
-                admission = chatSessions.admission,
+                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1206,7 +1206,7 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = chatSessions.admission,
+                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent =
@@ -1312,7 +1312,7 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = chatSessions.admission,
+                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
@@ -1350,7 +1350,7 @@ class TurnCoordinatorTest {
         val lifecycle = mutableListOf<String>()
         val executor =
             TurnCoordinator(
-                admission = chatSessions.admission,
+                chatSubscriptions = chatSessions.chatSubscriptions,
                 sessions = manager,
                 participation = participation(config),
                 agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },

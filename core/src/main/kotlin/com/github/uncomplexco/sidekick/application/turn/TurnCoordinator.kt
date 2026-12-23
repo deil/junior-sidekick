@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -32,7 +33,7 @@ import org.springframework.stereotype.Component
 
 @Component
 class TurnCoordinator(
-    private val admission: TurnAdmission,
+    private val chatSubscriptions: ChatSubscriptions,
     private val sessions: SessionManager,
     private val participation: TurnParticipation,
     private val agent: AgentTurnExecutor,
@@ -40,6 +41,8 @@ class TurnCoordinator(
     private val users: UsersService,
     private val projects: Projects,
 ) {
+    private val admission = TurnAdmission(chatSubscriptions)
+
     suspend fun run(trigger: TurnTrigger, inbox: SteeringInbox? = null) {
         try {
             when (trigger) {
@@ -76,7 +79,10 @@ class TurnCoordinator(
                     val messages = batch.messages.sortedBy { it.createdAtMs }
                     val control = participation.controlDecision(messages)
                     if (decision.invited && control !is TurnParticipationDecision.Unsubscribe) {
-                        admission.subscribe(decision, requireNotNull(project.id))
+                        chatSubscriptions.subscribe(
+                            decision.subscriptionChatId,
+                            requireNotNull(project.id),
+                        )
                     }
 
                     batch.messages.forEach { users.record(it.sender, chat) }
@@ -212,7 +218,7 @@ class TurnCoordinator(
             messages.map { it.id },
             decision.reason.toString(),
         )
-        admission.unsubscribe(admitted)
+        chatSubscriptions.unsubscribe(admitted.subscriptionChatId)
         runCatching { chat.delivery.deliverUnsubscribedAck() }
     }
 

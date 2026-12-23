@@ -620,7 +620,7 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    admission = InMemoryChatSessions().admission,
+                    chatSubscriptions = InMemoryChatSessions().chatSubscriptions,
                     sessions = manager,
                     participation =
                         TurnParticipation(
@@ -705,7 +705,7 @@ class DiscordAdapterTest {
                 )
             val coordinator =
                 TurnCoordinator(
-                    admission = InMemoryChatSessions().admission,
+                    chatSubscriptions = InMemoryChatSessions().chatSubscriptions,
                     sessions = manager,
                     participation =
                         TurnParticipation(

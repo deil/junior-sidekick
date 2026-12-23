@@ -24,6 +24,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
@@ -65,6 +66,7 @@ import kotlin.test.fail
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
@@ -170,13 +172,16 @@ class ChatSessionPersistenceTest {
         assertContains(followUpPrompt.last().textContent(), "What happened next?")
     }
 
-    @ParameterizedTest(name = "{1} uses {2} as the session UID")
+    @ParameterizedTest(name = "{0}")
     @MethodSource("firstTurnUidCases")
-    fun `a root mention or DM uses the same UID in SQLite and Koog`(
+    fun `first turn preserves the project source and history identities`(
+        @Suppress("UNUSED_PARAMETER") scenario: String,
         conversation: ChatConversationId,
         messageType: IncomingMessageType,
+        expectedProjectUid: String,
         expectedUid: String,
         expectedSource: SubscriptionSource,
+        expectedFolder: String,
     ) = runBlocking {
         val fixture = Fixture(dir, conversation.platform)
         val chat = StubChatAdapter(channels = mapOf(conversation.channelId to channelDetails))
@@ -197,17 +202,20 @@ class ChatSessionPersistenceTest {
         withTimeout(10_000) { coordinator.run(trigger) }
 
         val session = fixture.persistence.committedSessions().single()
+        val project = fixture.projects.getByUid(expectedProjectUid)
         assertEquals(expectedUid, session.uid)
-        assertEquals(
-            assertNotNull(fixture.projects.getByUid(conversation.channelId).id),
-            session.projectId,
-        )
+        assertEquals(expectedProjectUid, project.uid)
+        assertEquals(conversation.channelId, project.externalRefId)
+        assertEquals(1L, project.id)
+        assertEquals(1L, session.projectId)
         assertEquals(listOf(session), sessionsDuringModelCalls.single())
         assertEquals(
             setOf(expectedUid),
             fixture.persistence.subscriptions.findSessionUids(expectedSource),
         )
-        verify(history, atLeastOnce()).load(session.uid)
+        verify(history, atLeastOnce()).load(expectedUid)
+        assertTrue(Files.isRegularFile(dir.resolve("$expectedFolder/messages.jsonl")))
+        assertTrue(Files.isRegularFile(dir.resolve("$expectedFolder/koog.jsonl")))
         assertEquals(listOf("First answer"), chat.replies)
     }
 
@@ -365,6 +373,112 @@ class ChatSessionPersistenceTest {
                 chat.replies,
             )
         }
+
+    @ParameterizedTest(name = "{0} preserves pre-existing SQLite rows and JSONL history")
+    @MethodSource("existingHistoryCases")
+    fun `unsubscribe and resubscribe use the original persisted identities and files`(
+        platform: ChatPlatform,
+        folder: String,
+        source: SubscriptionSource,
+    ) = runBlocking {
+        val fixture = Fixture(dir, platform)
+        val project = fixture.recordProject()
+        val session = fixture.persistence.sessions.insert("channel:thread", 1L, Instant.EPOCH)
+        fixture.persistence.subscriptions.subscribe("channel:thread", source)
+        val otherSource = SubscriptionSource("event:Issue", "42")
+        fixture.persistence.subscriptions.subscribe("channel:thread", otherSource)
+        val historyFolder = Files.createDirectories(dir.resolve(folder))
+        val messagesPath = historyFolder.resolve("messages.jsonl")
+        val koogPath = historyFolder.resolve("koog.jsonl")
+        Files.writeString(
+            messagesPath,
+            """{"id":"legacy","role":"USER","text":"Pre-existing transcript","createdAtMs":1}""" +
+                "\n",
+        )
+        val koogMessage: Message =
+            Message.Assistant("Pre-existing Koog reply", ResponseMetaInfo.Empty, id = "koog-old")
+        Files.writeString(koogPath, Json.encodeToString(koogMessage) + "\n")
+        val fileJson = Json { ignoreUnknownKeys = true }
+        val chat = StubChatAdapter(channelLookup = { error("Existing project was looked up") })
+        val priorTranscripts = mutableListOf<List<String>>()
+        val priorKoogHistories = mutableListOf<List<Message>>()
+        val coordinator =
+            fixture.coordinator(
+                AgentTurnExecutor { turn, _, _ ->
+                    priorTranscripts += turn.context.conversation.history.messages.map { it.text }
+                    priorKoogHistories +=
+                        ConversationStateChatHistoryProvider(fixture.store)
+                            .load(turn.context.conversation.conversationId.lockKey())
+                    answer("Resumed")
+                }
+            )
+
+        coordinator.run(threadInput(platform, chat, "unsubscribe", "unsubscribe"))
+        val unsubscribedUids = fixture.persistence.subscriptions.findSessionUids(source)
+        val unsubscribedProject = fixture.committedProject()
+        val unsubscribedSessions = fixture.persistence.committedSessions()
+        val unsubscribedOtherUids = fixture.persistence.subscriptions.findSessionUids(otherSource)
+        val unsubscribedMessages = Files.readString(messagesPath)
+        val unsubscribedKoogHistory =
+            Files.readAllLines(koogPath).map { fileJson.decodeFromString<Message>(it) }
+        coordinator.run(
+            threadInput(platform, chat, "resume", "Continue", IncomingMessageType.EXPLICIT_MENTION)
+        )
+
+        assertEquals(1L, project.id)
+        assertEquals(Session(1L, "channel:thread", 1L, Instant.EPOCH), session)
+        assertEquals(emptySet(), unsubscribedUids)
+        assertEquals(project, unsubscribedProject)
+        assertEquals(listOf(session), unsubscribedSessions)
+        assertEquals(setOf("channel:thread"), unsubscribedOtherUids)
+        assertContains(unsubscribedMessages, "Pre-existing transcript")
+        assertEquals(listOf(koogMessage), unsubscribedKoogHistory)
+        assertEquals(project, fixture.committedProject())
+        assertEquals(listOf(session), fixture.persistence.committedSessions())
+        assertEquals(
+            setOf("channel:thread"),
+            fixture.persistence.subscriptions.findSessionUids(source),
+        )
+        assertEquals(
+            setOf("channel:thread"),
+            fixture.persistence.subscriptions.findSessionUids(otherSource),
+        )
+        assertContains(Files.readString(messagesPath), "Pre-existing transcript")
+        assertEquals(
+            listOf(koogMessage),
+            Files.readAllLines(koogPath).map { fileJson.decodeFromString<Message>(it) },
+        )
+        assertEquals(listOf(listOf("Pre-existing transcript", "unsubscribe")), priorTranscripts)
+        assertEquals(listOf(listOf(koogMessage)), priorKoogHistories)
+        assertEquals(listOf("Unsubscribed. Mention me to resume", "Resumed"), chat.replies)
+        assertTrue(chat.historyRequests.isEmpty())
+    }
+
+    @Test
+    fun `passive unsubscribe removes the route to the stored session UID`() = runBlocking {
+        val fixture = Fixture(dir, ChatPlatform.DISCORD)
+        val project = fixture.recordProject()
+        val original =
+            fixture.persistence.sessions.insert(
+                "channel:original-thread",
+                project.id,
+                Instant.EPOCH,
+            )
+        fixture.persistence.subscriptions.subscribe("channel:original-thread", fixture.threadSource)
+        val chat = StubChatAdapter()
+
+        fixture
+            .replyingCoordinator()
+            .run(threadInput(ChatPlatform.DISCORD, chat, "stop", "unsubscribe"))
+
+        assertEquals(listOf(original), fixture.persistence.committedSessions())
+        assertEquals(emptySet(), fixture.subscribedUids())
+        assertEquals(
+            listOf("stop"),
+            fixture.userMessageIds(ConversationId("channel", "original-thread")),
+        )
+        assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
+    }
 
     @ParameterizedTest(name = "{0} subscription failure")
     @EnumSource(ChatPlatform::class)
@@ -639,7 +753,7 @@ class ChatSessionPersistenceTest {
                     ProjectContexts(),
                 )
             return TurnCoordinator(
-                TurnAdmission(
+                ChatSubscriptions(
                     persistence.sessions,
                     persistence.subscriptions,
                     persistence.transactions,
@@ -674,32 +788,86 @@ class ChatSessionPersistenceTest {
         fun firstTurnUidCases() =
             listOf(
                 Arguments.of(
+                    "Slack root",
                     ChatConversationId("root-channel"),
                     IncomingMessageType.EXPLICIT_MENTION,
+                    "root-channel",
                     "root-channel:message",
                     SubscriptionSource("slack:Thread", "root-channel:message"),
+                    "state/slack/channels/root-channel/threads/message",
                 ),
                 Arguments.of(
+                    "Discord root",
                     ChatConversationId("root-channel", platform = ChatPlatform.DISCORD),
                     IncomingMessageType.EXPLICIT_MENTION,
+                    "root-channel",
                     "root-channel:message",
                     SubscriptionSource("discord:Thread", "message"),
+                    "state/discord/channels/root-channel/threads/message",
                 ),
                 Arguments.of(
+                    "Slack thread with a sanitized project and path",
+                    ChatConversationId("channel+name", "1700000000.000001"),
+                    IncomingMessageType.EXPLICIT_MENTION,
+                    "channel_name",
+                    "channel+name:1700000000.000001",
+                    SubscriptionSource("slack:Thread", "channel+name:1700000000.000001"),
+                    "state/slack/channels/channel_name/threads/1700000000.000001",
+                ),
+                Arguments.of(
+                    "Discord thread",
+                    ChatConversationId("100", "200", ChatPlatform.DISCORD),
+                    IncomingMessageType.EXPLICIT_MENTION,
+                    "100",
+                    "100:200",
+                    SubscriptionSource("discord:Thread", "200"),
+                    "state/discord/channels/100/threads/200",
+                ),
+                Arguments.of(
+                    "Discord DM",
                     ChatConversationId(
                         "dm-channel",
                         platform = ChatPlatform.DISCORD,
                         kind = ChatConversationKind.DIRECT_MESSAGE,
                     ),
                     IncomingMessageType.ASSISTANT_MESSAGE,
+                    "dm-channel",
                     "dm-channel:",
                     SubscriptionSource("discord:DM", "dm-channel"),
+                    "state/discord/channels/dm-channel/session",
                 ),
                 Arguments.of(
+                    "Slack DM",
                     ChatConversationId("D123"),
                     IncomingMessageType.ASSISTANT_MESSAGE,
+                    "D123",
                     "D123:",
                     SubscriptionSource("slack:Thread", "D123:"),
+                    "state/slack/channels/D123/session",
+                ),
+                Arguments.of(
+                    "Slack assistant DM thread",
+                    ChatConversationId("D123", "1700000000.000001"),
+                    IncomingMessageType.ASSISTANT_MESSAGE,
+                    "D123",
+                    "D123:1700000000.000001",
+                    SubscriptionSource("slack:Thread", "D123:1700000000.000001"),
+                    "state/slack/channels/D123/threads/1700000000.000001",
+                ),
+            )
+
+        @JvmStatic
+        fun existingHistoryCases() =
+            listOf(
+                Arguments.of(
+                    ChatPlatform.SLACK,
+                    "state/slack/channels/channel/threads/thread",
+                    SubscriptionSource("slack:Thread", "channel:thread"),
+                ),
+                Arguments.of(
+                    ChatPlatform.DISCORD,
+                    "state/discord/channels/channel/threads/thread",
+                    SubscriptionSource("discord:Thread", "thread"),
                 ),
             )
     }

@@ -1,12 +1,12 @@
 package com.github.uncomplexco.sidekick.testing
 
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
+import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.ports.TransactionRunner
 
 class InMemoryChatSessions {
     val sessions = InMemorySessionsRepository()
     val subscriptions = InMemorySubscriptionsRepository(sessions)
-    val admission = TurnAdmission(sessions, subscriptions, ImmediateTransactionRunner)
+    val chatSubscriptions = ChatSubscriptions(sessions, subscriptions, ImmediateTransactionRunner)
 }
 
 private object ImmediateTransactionRunner : TransactionRunner {

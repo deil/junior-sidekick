@@ -110,7 +110,7 @@ fun userInteractionCoordinator(
             ProjectContexts(),
         )
     return TurnCoordinator(
-        InMemoryChatSessions().admission,
+        InMemoryChatSessions().chatSubscriptions,
         sessions,
         TurnParticipation(
             config,
