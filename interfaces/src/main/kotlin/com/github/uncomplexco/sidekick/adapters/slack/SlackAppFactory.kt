@@ -27,24 +27,49 @@ import com.slack.api.model.event.MessageEvent
 import com.slack.api.model.event.MessageFileShareEvent
 import com.slack.api.model.view.View
 import java.nio.file.Files
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
+internal class SlackEventExecutor(
+    internal val executorService: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "slack-event-fifo").apply { isDaemon = true }
+    }
+) : AutoCloseable {
+    @Suppress("TooGenericExceptionCaught")
+    fun submit(block: suspend () -> Unit) {
+        executorService.submit {
+            try {
+                runBlocking { block() }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (error: Exception) {
+                Loggers.SLACK.error("Slack event processing failed", error)
+            }
+        }
+    }
+
+    override fun close() {
+        executorService.shutdownNow()
+    }
+}
+
 internal fun slackStopHandler(
     incomingMessages: IncomingMessageQueue,
     eventDeduper: HandledEventsDeduper,
+    eventExecutor: SlackEventExecutor,
 ): BoltEventHandler<AgentSessionStoppedEvent> = BoltEventHandler { payload, ctx ->
-    val ack = ctx.ack()
     val event = payload.event
     if (eventDeduper.put(event.channel, event.eventTs)) {
-        runBlocking {
+        eventExecutor.submit {
             incomingMessages.requestStop(ChatConversationId(event.channel, event.threadTs))
         }
     }
-    ack
+    ctx.ack()
 }
 
 @Configuration
@@ -58,6 +83,9 @@ internal fun slackStopHandler(
     $$"'${adapters.slack.bot.token:}' != '' and '${adapters.slack.bot.signing-secret:}' != ''"
 )
 internal class SlackAppFactory {
+    @Bean(destroyMethod = "close")
+    fun slackEventExecutor(): SlackEventExecutor = SlackEventExecutor()
+
     @Bean
     fun slackApp(
         agentConfig: AgentConfig,
@@ -71,6 +99,7 @@ internal class SlackAppFactory {
         incomingMessages: IncomingMessageQueue,
         slackLookups: SlackApiClientImpl,
         renderer: ChatUiRenderer,
+        eventExecutor: SlackEventExecutor,
     ): App {
         val app = App(slackAdapterConfig)
         val auth = app.client.authTest { it }
@@ -90,7 +119,7 @@ internal class SlackAppFactory {
 
         app.assistant(
             buildSlackAssistant(
-                app,
+                eventExecutor,
                 eventDeduper,
                 receiveChatMessage,
                 slackFileIngestor,
@@ -104,7 +133,7 @@ internal class SlackAppFactory {
 
         app.event(
             AgentSessionStoppedEvent::class.java,
-            slackStopHandler(incomingMessages, eventDeduper),
+            slackStopHandler(incomingMessages, eventDeduper, eventExecutor),
         )
 
         app.event(AppHomeOpenedEvent::class.java) { payload, ctx ->
@@ -132,7 +161,7 @@ internal class SlackAppFactory {
             val event = payload.event
             Loggers.SLACK.debug("AppMentionEvent in ${event.channel}")
             if (!event.text.isNullOrBlank() && eventDeduper.put(event.channel, event.ts)) {
-                async(app) {
+                eventExecutor.submit {
                     val slackApiClient = slackLookups.forClient { ctx.client() }
                     val conversationId = event.toConversationId()
                     val responseThreadTs = event.threadTs ?: event.ts
@@ -174,7 +203,7 @@ internal class SlackAppFactory {
                     eventDeduper.put(event.channel, event.ts)
             ) {
                 if (event.channelType != "im") {
-                    async(app) {
+                    eventExecutor.submit {
                         val slackApiClient = slackLookups.forClient { ctx.client() }
                         val responseThreadTs = event.threadTs ?: event.ts
                         receiveChatMessage.receive(
@@ -210,7 +239,7 @@ internal class SlackAppFactory {
             val files = incomingChatFiles(event.files, event.attachments)
             if (eventDeduper.put(event.channel, event.ts)) {
                 if (event.channelType != "im") {
-                    async(app) {
+                    eventExecutor.submit {
                         val slackApiClient = slackLookups.forClient { ctx.client() }
                         val responseThreadTs = event.threadTs ?: event.ts
                         receiveChatMessage.receive(
@@ -307,7 +336,7 @@ private const val SLACK_HOME_MAX_BLOCKS = 100
 private const val TRUNCATION_NOTICE = "\n\n_DESCRIPTION.md truncated for Slack Home._"
 
 internal fun buildSlackAssistant(
-    app: App,
+    eventExecutor: SlackEventExecutor,
     deduper: HandledEventsDeduper,
     receiveChatMessage: ReceiveChatMessageUsecase,
     slackFileIngestor: SlackFileIngestor,
@@ -315,7 +344,7 @@ internal fun buildSlackAssistant(
     slackLookups: SlackApiClientImpl,
     renderer: ChatUiRenderer = ChatUiRenderer(),
 ): Assistant {
-    val assistant = Assistant(app.executorService())
+    val assistant = Assistant(eventExecutor.executorService)
 
     assistant.userMessage { req, ctx ->
         val text = req.event.text

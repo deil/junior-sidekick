@@ -6,15 +6,19 @@ import com.slack.api.methods.request.agents.sessions.AgentsSessionsSetStatusRequ
 import com.slack.api.methods.request.chat.ChatPostMessageRequest
 import com.slack.api.methods.request.chat.ChatUpdateRequest
 import com.slack.api.methods.request.conversations.ConversationsInfoRequest
+import com.slack.api.methods.request.conversations.ConversationsRepliesRequest
 import com.slack.api.methods.request.users.UsersInfoRequest
+import com.slack.api.methods.request.views.ViewsPublishRequest
 import com.slack.api.methods.response.agents.sessions.AgentsSessionsSetStatusResponse
 import com.slack.api.methods.response.auth.AuthTestResponse
 import com.slack.api.methods.response.chat.ChatPostMessageResponse
 import com.slack.api.methods.response.chat.ChatUpdateResponse
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
+import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
 import com.slack.api.methods.response.reactions.ReactionsAddResponse
 import com.slack.api.methods.response.reactions.ReactionsRemoveResponse
 import com.slack.api.methods.response.users.UsersInfoResponse
+import com.slack.api.methods.response.views.ViewsPublishResponse
 import com.slack.api.model.Conversation
 import com.slack.api.model.User
 import java.lang.reflect.Proxy
@@ -28,6 +32,8 @@ internal class SlackActivityApi(private val now: () -> Long) {
     private val updatedMessages = mutableListOf<ChatUpdateRequest>()
     private val channelRequests = mutableListOf<String>()
     private val userRequests = mutableListOf<String>()
+    private val threadReplyRequests = mutableListOf<Pair<String, String>>()
+    private val publishedViews = mutableListOf<ViewsPublishRequest>()
     val edits: List<ChatUpdateRequest>
         @Synchronized get() = updatedMessages.toList()
 
@@ -42,6 +48,12 @@ internal class SlackActivityApi(private val now: () -> Long) {
 
     val requestedUsers: List<String>
         @Synchronized get() = userRequests.toList()
+
+    val requestedThreadReplies: List<Pair<String, String>>
+        @Synchronized get() = threadReplyRequests.toList()
+
+    val views: List<ViewsPublishRequest>
+        @Synchronized get() = publishedViews.toList()
 
     var userDetails: (String) -> UsersInfoResponse = { userId ->
         UsersInfoResponse().also {
@@ -65,6 +77,13 @@ internal class SlackActivityApi(private val now: () -> Long) {
         }
     }
 
+    var threadReplies: (ConversationsRepliesRequest) -> ConversationsRepliesResponse = {
+        ConversationsRepliesResponse().also {
+            it.isOk = true
+            it.messages = emptyList()
+        }
+    }
+
     @Volatile var beforeStatus: (AgentsSessionsSetStatusRequest) -> Boolean = { true }
     @Volatile var failReplies = false
     var rejectPosts = false
@@ -73,6 +92,7 @@ internal class SlackActivityApi(private val now: () -> Long) {
     var editError: java.io.IOException? = null
     val replied = CompletableDeferred<Unit>()
     val cleared = CompletableDeferred<Unit>()
+    val viewPublished = CompletableDeferred<Unit>()
 
     @Synchronized
     fun visibleStatus(channel: String, thread: String): String? =
@@ -110,6 +130,26 @@ internal class SlackActivityApi(private val now: () -> Long) {
                     val request = configure.configure(ConversationsInfoRequest.builder()).build()
                     recordChannelRequest(request.channel)
                     channelDetails(request.channel)
+                }
+                "conversationsReplies" -> {
+                    val configure =
+                        args!![0]
+                            as
+                            RequestConfigurator<
+                                ConversationsRepliesRequest.ConversationsRepliesRequestBuilder
+                            >
+                    val request = configure.configure(ConversationsRepliesRequest.builder()).build()
+                    recordThreadReplyRequest(request.channel, request.ts)
+                    threadReplies(request)
+                }
+                "viewsPublish" -> {
+                    val configure =
+                        args!![0]
+                            as RequestConfigurator<ViewsPublishRequest.ViewsPublishRequestBuilder>
+                    val request = configure.configure(ViewsPublishRequest.builder()).build()
+                    recordPublishedView(request)
+                    viewPublished.complete(Unit)
+                    ViewsPublishResponse().also { it.isOk = true }
                 }
                 "agentsSessionsSetStatus" -> {
                     val configure =
@@ -172,6 +212,16 @@ internal class SlackActivityApi(private val now: () -> Long) {
     @Synchronized
     private fun recordUserRequest(userId: String) {
         userRequests += userId
+    }
+
+    @Synchronized
+    private fun recordThreadReplyRequest(channelId: String, ts: String) {
+        threadReplyRequests += channelId to ts
+    }
+
+    @Synchronized
+    private fun recordPublishedView(request: ViewsPublishRequest) {
+        publishedViews += request
     }
 
     @Synchronized

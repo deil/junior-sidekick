@@ -34,6 +34,7 @@ import com.slack.api.app_backend.events.payload.AgentSessionStoppedPayload
 import com.slack.api.bolt.context.builtin.EventContext
 import com.slack.api.model.event.AgentSessionStoppedEvent
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -66,6 +67,7 @@ class SlackActivityTest {
 
                 // Act
                 val ack = fixture.requestStop()
+                fixture.awaitQueuedEvents()
                 fixture.receive(3)
 
                 // Assert
@@ -253,7 +255,8 @@ class SlackActivityTest {
         private val queue =
             IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
         private val incoming = ReceiveChatMessageUsecase(queue, coordinator)
-        private val stopHandler = slackStopHandler(queue, HandledEventsDeduper())
+        private val eventExecutor = SlackEventExecutor()
+        private val stopHandler = slackStopHandler(queue, HandledEventsDeduper(), eventExecutor)
         private val fileIngestor =
             SlackFileIngestor(
                 "unused",
@@ -307,9 +310,14 @@ class SlackActivityTest {
                 EventContext(),
             )
 
+        fun awaitQueuedEvents() {
+            eventExecutor.executorService.submit {}.get(5, TimeUnit.SECONDS)
+        }
+
         fun activity(): String? = slack.visibleStatus(CHANNEL, THREAD)
 
         override fun close() {
+            eventExecutor.close()
             val workers = test.backgroundScope.coroutineContext[Job]!!.children.toList()
             scope.close()
             test.testScheduler.runCurrent()
