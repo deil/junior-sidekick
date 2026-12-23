@@ -58,8 +58,8 @@ class TurnCoordinator(
         if (batch.messages.isEmpty()) return
 
         var stoppedConversation: ConversationId? = null
-        chat.lifecycle.begin()
         try {
+            chat.lifecycle.begin()
             val messages = batch.messages.sortedBy { it.createdAtMs }
             val seedHistory = shouldSeedHistory(batch.conversationId, messages)
             if (processIncoming(conversationId, seedHistory, messages, chat, inbox)) {
@@ -90,8 +90,8 @@ class TurnCoordinator(
     private suspend fun runAutomation(trigger: TurnTrigger.Automated) {
         val turnStartedAt = TimeSource.Monotonic.markNow()
 
-        trigger.chat.lifecycle.begin()
         try {
+            trigger.chat.lifecycle.begin()
             val project = sessions.resolveProjectContext(trigger.conversationId)
             val currentMessage = automationMessage(trigger.automation, trigger.startedAtMs)
             val turn =
@@ -150,8 +150,7 @@ class TurnCoordinator(
             is TurnParticipationDecision.Respond ->
                 respondToIncoming(messages, turn, chat, turnStartedAt, inbox)
 
-            is TurnParticipationDecision.Skip,
-            is TurnParticipationDecision.Unsubscribe -> {
+            is TurnParticipationDecision.Skip -> {
                 log.debug(
                     "Skipping reply for message ids={}: {} {}",
                     messages.map { it.id },

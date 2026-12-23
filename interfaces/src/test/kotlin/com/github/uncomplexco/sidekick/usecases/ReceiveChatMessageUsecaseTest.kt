@@ -10,9 +10,11 @@ import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -27,6 +29,8 @@ import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScop
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
+import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecision
@@ -42,8 +46,10 @@ import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -64,18 +70,22 @@ class ReceiveChatMessageUsecaseTest {
             val turnStarted = CompletableDeferred<Unit>()
             val allowFinish = CompletableDeferred<Unit>()
             val seenBatches = mutableListOf<List<String>>()
+            val turns =
+                listOf(
+                        AgentTurnExecutor { _, _, steer ->
+                            turnStarted.complete(Unit)
+                            allowFinish.await()
+                            seenBatches += checkNotNull(steer.drain()).messages.map { it.id }
+                            completed("Answer")
+                        },
+                        AgentTurnExecutor { turn, _, _ ->
+                            seenBatches += turn.messages.map { it.id }
+                            completed("Answer")
+                        },
+                    )
+                    .iterator()
             val harness =
-                Harness(dir) { turn, _, steer ->
-                    if (turn.messages.first().id == "m1") {
-                        turnStarted.complete(Unit)
-                        allowFinish.await()
-                        val steered = steer.drain()
-                        seenBatches += (steered ?: turn).messages.map { it.id }
-                    } else {
-                        seenBatches += turn.messages.map { it.id }
-                    }
-                    completed("Answer")
-                }
+                Harness(dir) { turn, chat, steer -> turns.next().execute(turn, chat, steer) }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
             val chat = StubChatAdapter()
@@ -104,7 +114,11 @@ class ReceiveChatMessageUsecaseTest {
                     harness.usecase.execute(
                         ReceiveChatMessageUsecase.Command(
                             thread,
-                            message("m3", "unsubscribe", IncomingMessageType.PASSIVE_MESSAGE),
+                            message(
+                                "m3",
+                                "<@UBOT> unsubscribe",
+                                IncomingMessageType.EXPLICIT_MENTION,
+                            ),
                             unsubChat,
                         )
                     )
@@ -197,19 +211,188 @@ class ReceiveChatMessageUsecaseTest {
             assertFalse(harness.store.exists(ConversationId("C123", "m1")))
         }
 
+    @ParameterizedTest(name = "passive subscribed text stays ordinary: {0}")
+    @ValueSource(strings = ["unsubscribe", "don't reply", "<@UBOT> unsubscribe"])
+    fun `passive subscribed message with unsubscribe text follows normal flow without unsubscribing`(
+        text: String
+    ) = runBlocking {
+        // Arrange
+        val harness = Harness(dir)
+        val thread = ChatConversationId("C123", "thread")
+        val conversation = ConversationId("C123", "thread")
+        val source = SubscriptionSource("slack:Thread", "C123:thread")
+        harness.chatSessions.sessions.insert(conversation.lockKey(), 1L, Instant.EPOCH)
+        harness.chatSessions.subscriptions.subscribe(conversation.lockKey(), source)
+        harness.store.save(
+            conversation,
+            harness.store.load(conversation).also {
+                it.messages +=
+                    SessionMessage(
+                        "prev",
+                        SessionMessageRole.ASSISTANT,
+                        text = "Prior reply",
+                        createdAtMs = 0,
+                    )
+            },
+        )
+        val chat = StubChatAdapter()
+
+        // Act
+        val result =
+            harness.usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    thread,
+                    message("m1", text, IncomingMessageType.PASSIVE_MESSAGE),
+                    chat,
+                )
+            )
+        harness.joinTurns()
+
+        // Assert
+        assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(conversation), result)
+        assertEquals(
+            setOf(conversation.lockKey()),
+            harness.chatSessions.subscriptions.findSessionUids(source),
+        )
+        assertEquals(listOf("Answer"), chat.replies)
+    }
+
     @Test
-    fun `assistant DM unsubscribe acknowledges without link and avoids project user or history writes`() =
+    fun `passive unsubscribe text during active turn steers normally and stays subscribed`() =
+        runBlocking {
+            // Arrange
+            val turnStarted = CompletableDeferred<Unit>()
+            val allowDrain = CompletableDeferred<Unit>()
+            val seenIds = mutableListOf<List<String>>()
+            val turns =
+                listOf(
+                        AgentTurnExecutor { _, _, steer ->
+                            turnStarted.complete(Unit)
+                            allowDrain.await()
+                            seenIds += checkNotNull(steer.drain()).messages.map { it.id }
+                            completed("Answer")
+                        },
+                        AgentTurnExecutor { turn, _, _ ->
+                            seenIds += turn.messages.map { it.id }
+                            completed("Answer")
+                        },
+                    )
+                    .iterator()
+            val harness =
+                Harness(dir) { turn, chat, steer -> turns.next().execute(turn, chat, steer) }
+            val thread = ChatConversationId("C123", "thread")
+            val source = SubscriptionSource("slack:Thread", "C123:thread")
+            val chat = StubChatAdapter()
+
+            // Act
+            withTimeout(10_000) {
+                harness.usecase.execute(
+                    ReceiveChatMessageUsecase.Command(
+                        thread,
+                        message("m1", "<@UBOT> start", IncomingMessageType.EXPLICIT_MENTION),
+                        chat,
+                    )
+                )
+                turnStarted.await()
+                val passiveCommand =
+                    harness.usecase.execute(
+                        ReceiveChatMessageUsecase.Command(
+                            thread,
+                            message(
+                                "m2",
+                                "don't reply to that email",
+                                IncomingMessageType.PASSIVE_MESSAGE,
+                            ),
+                            chat,
+                        )
+                    )
+                allowDrain.complete(Unit)
+                harness.joinTurns()
+                val followUp =
+                    harness.usecase.execute(
+                        ReceiveChatMessageUsecase.Command(
+                            thread,
+                            message("m3", "still listening?", IncomingMessageType.PASSIVE_MESSAGE),
+                            chat,
+                        )
+                    )
+                harness.joinTurns()
+
+                // Assert
+                assertEquals(
+                    ReceiveChatMessageUsecase.Result.Enqueued(ConversationId("C123", "thread")),
+                    passiveCommand,
+                )
+                assertEquals(
+                    ReceiveChatMessageUsecase.Result.Enqueued(ConversationId("C123", "thread")),
+                    followUp,
+                )
+                assertEquals(
+                    setOf("C123:thread"),
+                    harness.chatSessions.subscriptions.findSessionUids(source),
+                )
+                assertEquals(listOf(listOf("m1", "m2"), listOf("m3")), seenIds)
+                assertEquals(listOf("Answer", "Answer"), chat.replies)
+            }
+        }
+
+    @Test
+    fun `assistant DM message with unsubscribe text follows normal flow without unsubscribing`() =
+        runBlocking {
+            // Arrange
+            val harness = Harness(dir)
+            val dm = ChatConversationId("D123")
+            val source = SubscriptionSource("slack:Thread", "D123:")
+            val chat =
+                StubChatAdapter(
+                    channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
+                )
+
+            // Act
+            val result =
+                harness.usecase.execute(
+                    ReceiveChatMessageUsecase.Command(
+                        dm,
+                        message(
+                            "m1",
+                            "stop replying to customers",
+                            IncomingMessageType.ASSISTANT_MESSAGE,
+                        ),
+                        chat,
+                    )
+                )
+            harness.joinTurns()
+
+            // Assert
+            assertEquals(
+                ReceiveChatMessageUsecase.Result.Enqueued(ConversationId("D123", "")),
+                result,
+            )
+            assertEquals(setOf("D123:"), harness.chatSessions.subscriptions.findSessionUids(source))
+            assertEquals(listOf("Answer"), chat.replies)
+        }
+
+    @Test
+    fun `explicit non-leading mention with unsubscribe text removes link and acknowledges`() =
         runBlocking {
             // Arrange
             val harness = Harness(dir) { _, _, _ -> error("Agent must not run") }
+            val thread = ChatConversationId("C123", "thread")
+            val source = SubscriptionSource("slack:Thread", "C123:thread")
+            harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
+            harness.chatSessions.subscriptions.subscribe("C123:thread", source)
             val chat = StubChatAdapter()
 
             // Act
             val result =
                 harness.usecase.execute(
                     ReceiveChatMessageUsecase.Command(
-                        ChatConversationId("D123"),
-                        message("m1", "stop replying", IncomingMessageType.ASSISTANT_MESSAGE),
+                        thread,
+                        message(
+                            "m1",
+                            "hey please <@UBOT> unsubscribe from here",
+                            IncomingMessageType.EXPLICIT_MENTION,
+                        ),
                         chat,
                     )
                 )
@@ -217,13 +400,31 @@ class ReceiveChatMessageUsecaseTest {
 
             // Assert
             assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+            assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
             assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
-            assertEquals(emptyList(), chat.lifecycleEvents)
-            assertEquals(emptyList(), chat.requestedProjects)
-            assertEquals(emptyList(), chat.requestedUsers)
-            assertEquals(null, harness.projectsRepo.findByUid("D123"))
-            assertFalse(harness.store.exists(ConversationId("D123", "")))
         }
+
+    @Test
+    fun `passive channel root is ignored silently`() = runBlocking {
+        val harness = Harness(dir) { _, _, _ -> error("Agent must not run") }
+        val chat = StubChatAdapter()
+
+        val result =
+            harness.usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    ChatConversationId("C123"),
+                    message("m1", "chatter", IncomingMessageType.PASSIVE_MESSAGE),
+                    chat,
+                )
+            )
+        harness.joinTurns()
+
+        assertEquals(ReceiveChatMessageUsecase.Result.Ignored, result)
+        assertEquals(emptyList(), chat.replies)
+        assertEquals(emptyList(), chat.lifecycleEvents)
+        assertEquals(emptyList(), chat.requestedProjects)
+        assertEquals(emptyList(), chat.requestedUsers)
+    }
 
     @Test
     fun `unsubscribed passive unsubscribe command is ignored silently`() = runBlocking {
@@ -257,8 +458,12 @@ class ReceiveChatMessageUsecaseTest {
                 "unsubscribe",
                 "stop replying",
                 "stop responding",
+                "stop participating",
+                "stop watching",
                 "mute this thread",
                 "leave this thread",
+                "don't reply",
+                "don't participate",
                 "don't watch",
             ]
     )
@@ -277,7 +482,7 @@ class ReceiveChatMessageUsecaseTest {
                 harness.usecase.execute(
                     ReceiveChatMessageUsecase.Command(
                         thread,
-                        message("m1", phrase, IncomingMessageType.PASSIVE_MESSAGE),
+                        message("m1", "<@UBOT> $phrase", IncomingMessageType.EXPLICIT_MENTION),
                         chat,
                     )
                 )
@@ -453,6 +658,122 @@ class ReceiveChatMessageUsecaseTest {
             )
             assertEquals(listOf("🫡 Stop received. Tools down.", "After stop"), chat.replies)
         }
+    }
+
+    @Test
+    fun `message arriving during active stop returns Ignored instead of Enqueued`() = runBlocking {
+        // Arrange
+        val turnStarted = CompletableDeferred<Unit>()
+        val finishStopped = CompletableDeferred<Unit>()
+        val harness =
+            Harness(dir) { _, _, steer ->
+                turnStarted.complete(Unit)
+                finishStopped.await()
+                check(steer.stopRequested())
+                TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
+            }
+        val thread = ChatConversationId("C123", "thread")
+        val chat = StubChatAdapter()
+
+        // Act
+        withTimeout(10_000) {
+            harness.usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    thread,
+                    message("m1", "<@UBOT> start", IncomingMessageType.EXPLICIT_MENTION),
+                    chat,
+                )
+            )
+            turnStarted.await()
+            harness.queue.requestStop(thread)
+            val duringStop =
+                harness.usecase.execute(
+                    ReceiveChatMessageUsecase.Command(
+                        thread,
+                        message("m2", "ignored during stop", IncomingMessageType.PASSIVE_MESSAGE),
+                        chat,
+                    )
+                )
+            finishStopped.complete(Unit)
+            harness.joinTurns()
+
+            // Assert
+            assertEquals(ReceiveChatMessageUsecase.Result.Ignored, duringStop)
+            assertEquals(listOf("🫡 Stop received. Tools down."), chat.replies)
+        }
+    }
+
+    @Test
+    fun `unsubscribe removes link and completes when ack delivery fails`() = runBlocking {
+        // Arrange
+        val harness = Harness(dir)
+        val thread = ChatConversationId("C123", "thread")
+        val source = SubscriptionSource("slack:Thread", "C123:thread")
+        harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
+        harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+        val base = StubChatAdapter()
+        val attemptedReplies = mutableListOf<String>()
+        val failingAckChat =
+            object : ChatPlatformAdapter by base {
+                override val delivery =
+                    object : ResponseDelivery {
+                        override suspend fun deliver(
+                            response: AgentResponse,
+                            metadata: ResponseMetadata,
+                        ): PublishedMessage {
+                            attemptedReplies += response.text
+                            error("Slack unreachable")
+                        }
+                    }
+            }
+
+        // Act
+        val result =
+            harness.usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    thread,
+                    message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
+                    failingAckChat,
+                )
+            )
+
+        // Assert
+        assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+        assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
+        assertEquals(listOf("Unsubscribed. Mention me to resume"), attemptedReplies)
+    }
+
+    @Test
+    fun `unsubscribe propagates cancellation during ack delivery`() = runBlocking {
+        // Arrange
+        val harness = Harness(dir)
+        val thread = ChatConversationId("C123", "thread")
+        val source = SubscriptionSource("slack:Thread", "C123:thread")
+        harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
+        harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+        val base = StubChatAdapter()
+        val cancellingAckChat =
+            object : ChatPlatformAdapter by base {
+                override val delivery =
+                    object : ResponseDelivery {
+                        override suspend fun deliver(
+                            response: AgentResponse,
+                            metadata: ResponseMetadata,
+                        ): PublishedMessage = throw CancellationException("cancelled ack")
+                    }
+            }
+
+        // Act / Assert
+        assertFailsWith<CancellationException> {
+            harness.usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    thread,
+                    message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
+                    cancellingAckChat,
+                )
+            )
+        }
+        assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
     }
 
     private class Harness(

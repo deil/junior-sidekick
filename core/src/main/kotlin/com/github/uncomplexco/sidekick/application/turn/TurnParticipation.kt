@@ -40,7 +40,6 @@ data class ParticipationClassifierInput(
 enum class TurnParticipationReason {
     EXPLICIT_MENTION,
     PRIVATE_MESSAGE,
-    UNSUBSCRIBE_COMMAND,
     DIRECTED_TO_OTHER_PARTY,
     EMPTY_MESSAGE,
     ACKNOWLEDGMENT,
@@ -63,11 +62,6 @@ sealed interface TurnParticipationDecision {
         override val reason: TurnParticipationReason,
         override val detail: String? = null,
     ) : TurnParticipationDecision
-
-    data class Unsubscribe(
-        override val reason: TurnParticipationReason,
-        override val detail: String? = null,
-    ) : TurnParticipationDecision
 }
 
 data class TurnParticipationInput(
@@ -81,15 +75,6 @@ class TurnParticipation(
     private val deterministicClassifier: DeterministicParticipationClassifier,
     private val modelClassifier: ParticipationClassifier,
 ) {
-    fun controlDecision(messages: List<IncomingMessage>): TurnParticipationDecision? =
-        messages.asReversed().firstNotNullOfOrNull {
-            deterministicClassifier.controlDecision(
-                it.text,
-                it.type == IncomingMessageType.EXPLICIT_MENTION,
-                agentConfig.botUsername!!,
-            )
-        }
-
     suspend fun decide(input: TurnParticipationInput): TurnParticipationDecision {
         val turn = input.turn
         val botUser =
@@ -126,14 +111,13 @@ class TurnParticipation(
 @Component
 class DeterministicParticipationClassifier {
     fun classify(input: ParticipationClassifierInput): TurnParticipationDecision? {
-        input.messages
-            .asReversed()
-            .firstNotNullOfOrNull {
-                controlDecision(it.text, it.isExplicitMention, input.botUser.username)
+        if (
+            input.messages.any {
+                it.isExplicitMention || it.text.contains("<@${input.botUser.username}>")
             }
-            ?.let {
-                return it
-            }
+        ) {
+            return TurnParticipationDecision.Respond(TurnParticipationReason.EXPLICIT_MENTION)
+        }
 
         val decisions = input.messages.map { classifyMessage(it, input) }
         decisions.filterIsInstance<TurnParticipationDecision.Respond>().firstOrNull()?.let {
@@ -143,19 +127,6 @@ class DeterministicParticipationClassifier {
 
         return decisions.firstOrNull()
     }
-
-    internal fun controlDecision(
-        text: String,
-        isExplicitMention: Boolean,
-        botUsername: String,
-    ): TurnParticipationDecision? =
-        when {
-            UNSUBSCRIBE_COMMAND_RE.containsMatchIn(text) ->
-                TurnParticipationDecision.Unsubscribe(TurnParticipationReason.UNSUBSCRIBE_COMMAND)
-            isExplicitMention || text.contains("<@$botUsername>") ->
-                TurnParticipationDecision.Respond(TurnParticipationReason.EXPLICIT_MENTION)
-            else -> null
-        }
 
     private fun classifyMessage(
         message: ParticipationClassifierMessage,
@@ -198,18 +169,10 @@ class DeterministicParticipationClassifier {
     }
 
     companion object {
-        fun isUnsubscribeCommand(text: String): Boolean =
-            UNSUBSCRIBE_COMMAND_RE.containsMatchIn(text)
-
         private val LEADING_SLACK_USER_MENTION_RE = Regex("^\\s*<@([A-Z0-9]+)>[\\s,:-]*")
         private val ACKNOWLEDGMENT_ONLY_RE =
             Regex(
                 "^(?:thanks(?: you)?|thank you|thx|ty|got it|sounds good|ok(?:ay)?|cool|nice|perfect|awesome|great|makes sense|understood|roger|yep|yup|kk|on it|will do)(?:[.!]+)?$",
-                RegexOption.IGNORE_CASE,
-            )
-        private val UNSUBSCRIBE_COMMAND_RE =
-            Regex(
-                "\\b(?:unsubscribe|stop (?:replying|responding|participating|watching)|(?:mute|leave) this thread|don't (?:reply|participate|watch))\\b",
                 RegexOption.IGNORE_CASE,
             )
     }

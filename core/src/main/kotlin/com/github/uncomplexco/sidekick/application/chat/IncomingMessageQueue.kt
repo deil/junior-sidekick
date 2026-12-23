@@ -59,7 +59,7 @@ internal constructor(
         conversationId: ConversationId,
         message: IncomingMessage,
         chat: ChatPlatformAdapter,
-    ) {
+    ): Boolean {
         log.debug(
             "{} @{}: {}",
             chatConversationId.logLabel(),
@@ -69,7 +69,7 @@ internal constructor(
 
         val key = batchKeyFor(chatConversationId, message)
 
-        mutex.withLock {
+        return mutex.withLock {
             if (
                 activeConsumers.any { (owned, consumer) ->
                     consumer.stopRequested &&
@@ -79,14 +79,16 @@ internal constructor(
                             key.threadId,
                         )
                 }
-            )
-                return
+            ) {
+                return@withLock false
+            }
             messages.append(key, message)
             if (!activeConsumers.containsKey(key)) {
                 val consumer = ConsumerState(conversationId, chat)
                 activeConsumers[key] = consumer
                 startQueueConsumer(key, consumer)
             }
+            true
         }
     }
 

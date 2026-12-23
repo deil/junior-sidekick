@@ -14,11 +14,11 @@ Slack can deliver more than one event for the same user message. A channel menti
 
 App mentions are always explicit turns. Plain message events are only allowed through when they are not Sidekick's own message and do not contain a Sidekick mention, because mentions are handled through the `app_mention` path.
 
-The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter`. The queue groups messages from one chat conversation into an `IncomingBatch`; `TurnAdmission` owns the decision to handle or ignore that batch. During an active turn, pending input can join it through steering after a complete tool batch, without another participation decision. After the turn finishes, remaining queued messages become one next turn. Messages arriving after the final steering drain wait for that next batch.
+The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter` and submits them to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen at ingress before enqueueing. The queue groups admitted messages from one chat conversation into an `IncomingBatch`. During an active turn, pending input can join it through steering after a complete tool batch, without another participation decision. After the turn finishes, remaining queued messages become one next turn. Messages arriving after the final steering drain wait for that next batch.
 
 ## Session subscription
 
-Sessions are subscribed by default. A deterministic unsubscribe command does not require an explicit mention. Within a batch, the latest unsubscribe request or explicit mention determines whether Sidekick unsubscribes or responds. A mention that itself requests unsubscribe is an unsubscribe request. `Unsubscribe` marks all batch messages skipped with reason `UNSUBSCRIBE_COMMAND`, sets the session unsubscribed, and delivers one out-of-band acknowledgement `Unsubscribed. Mention me to resume.`
+Sessions are subscribed when admitted via explicit mention or assistant message. A deterministic unsubscribe command is recognized only on an explicit mention (`EXPLICIT_MENTION`) on that same live incoming message and is handled immediately at ingress outside queued work. It removes any existing subscription link and always delivers `Unsubscribed. Mention me to resume`, without creating a project, recording the author, enqueueing, writing turn history, or touching turn lifecycle. Passive and assistant messages with command-like text follow normal flow and never unsubscribe; unsubscribed passive messages are ignored silently. Earlier accepted work completes normally.
 
 The unsubscribe command patterns are deterministic:
 
@@ -27,7 +27,7 @@ The unsubscribe command patterns are deterministic:
 - `(mute|leave) this thread`
 - `don't (reply|participate|watch)`
 
-Unsubscribed sessions drop passive Slack thread messages in `TurnAdmission.admit()` before they become turns. Explicit mentions are still admitted and resubscribe the session unless the mention is itself an unsubscribe command.
+Unsubscribed sessions drop passive thread messages in `ReceiveChatMessageUsecase.execute()` before they are enqueued. Explicit mentions are still admitted and resubscribe the session unless the mention is itself an unsubscribe command.
 
 ```text
 Slack event
@@ -42,7 +42,7 @@ Slack event
   |
   +-- Slack assistant chat ------------> trigger=ASSISTANT_MESSAGE
   |
-  +-- TurnAdmission -------------> Ignore or Admit
+  +-- ReceiveChatMessageUsecase -------> Enqueued, Unsubscribed, Ignored, or ProjectDiscoveryFailed
 ```
 
 ## Session identity
@@ -88,15 +88,13 @@ Direct message
 
 Sidekick's persisted session state is the source of continuity after a session exists locally. Slack thread history is only bootstrap material.
 
-Future-us: `seedHistory` is the current mechanical flag on `TurnAdmissionDecision.Admitted`. The deeper domain concept may be whether Sidekick is joining a session or continuing one; rename this when that language hardens enough to pay rent.
-
 The seeding rule is:
 
 ```text
-Seed from Slack only when the trigger decision allows seeding, local session history is empty, and the incoming conversation is thread-scoped.
+Seed from Slack only when the incoming batch allows seeding, local session history is empty, and the incoming conversation is thread-scoped.
 ```
 
-In practice, the adapter passes a history loader on every interaction, but the loader returns Slack history only when Slack provides a `thread_ts`. `TurnAdmission` decides whether the turn may seed history; `SessionManager` decides whether local history is empty before calling the loader.
+In practice, the adapter passes a history loader on every interaction, but the loader returns Slack history only when Slack provides a `thread_ts`. `TurnCoordinator` decides whether the batch may seed history from the raw `ChatConversationId` and message types; `SessionManager` decides whether local history is empty before calling the loader.
 
 This keeps the model stable:
 
@@ -105,22 +103,24 @@ This keeps the model stable:
 - Treating Slack as the long-term source of truth after Sidekick has started managing the session.
 
 ```text
-Incoming turn
+Incoming message
   |
-  +-- TurnAdmission
+  +-- ReceiveChatMessageUsecase
         |
-        +-- Ignore ----------------------------> stop
+        +-- Ignored / Unsubscribed / ProjectDiscoveryFailed --> stop
         |
-        +-- Admit(seedHistory=false) ----------> use local history only
-        |
-        +-- Admit(seedHistory=true) -----------> SessionManager checks local state
-                                                  |
-                                                  +-- has messages ------------> use local history
-                                                  |
-                                                  +-- empty + thread-scoped ---> load Slack thread history once
-                                                                                  |
-                                                                                  +-- convert to SessionMessage
-                                                                                  +-- persist as local history
+        +-- Enqueued --> TurnCoordinator
+                           |
+                           +-- seedHistory=false ----------> use local history only
+                           |
+                           +-- seedHistory=true -----------> SessionManager checks local state
+                                                             |
+                                                             +-- has messages ------------> use local history
+                                                             |
+                                                             +-- empty + thread-scoped ---> load Slack thread history once
+                                                                                             |
+                                                                                             +-- convert to SessionMessage
+                                                                                             +-- persist as local history
 ```
 
 ## Seeding behavior
@@ -136,9 +136,9 @@ The live batch is recorded through the normal turn path, replacing any seeded co
 
 ## Project discovery
 
-After admitting an incoming batch, Sidekick looks up the channel's Project in SQLite. An existing row is authoritative even if the session has no history. If the row is absent, Sidekick asks the chat adapter for channel details and registers the Project before starting or subscribing a session.
+At ingress in `ReceiveChatMessageUsecase`, Sidekick looks up the channel's Project in SQLite for accepted messages. An existing row is authoritative even if the session has no history. If the row is absent, Sidekick asks the chat adapter for channel details and registers the Project before subscribing a session or enqueueing.
 
-If discovery fails, the turn does not run or create a session or subscription. Another incoming message can retry. Legacy history and workspace directories do not register Projects.
+If discovery fails, the message is not enqueued and no session or subscription is created. Another incoming message can retry. Legacy history and workspace directories do not register Projects.
 
 ## Persisted history
 
@@ -167,5 +167,4 @@ Seeded human messages may have weaker author data than live incoming messages de
 
 ## Key files
 
-- [TurnAdmission.kt](../../core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnAdmission.kt) – Batch admission and session selection for app mentions, passive messages, and assistant messages.
-- [ReceiveChatMessageUsecase.kt](../../interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/usecases/ReceiveChatMessageUsecase.kt) – Queued and immediate incoming-message entry points.
+- [ReceiveChatMessageUsecase.kt](../../interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/usecases/ReceiveChatMessageUsecase.kt) – Ingress admission, project discovery, subscription/unsubscribe handling, author recording, and queueing.

@@ -9,9 +9,15 @@ import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
-import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.utils.Loggers
+import kotlinx.coroutines.CancellationException
 import org.springframework.stereotype.Component
+
+private val UNSUBSCRIBE_COMMAND_RE =
+    Regex(
+        "\\b(?:unsubscribe|stop (?:replying|responding|participating|watching)|(?:mute|leave) this thread|don't (?:reply|participate|watch))\\b",
+        RegexOption.IGNORE_CASE,
+    )
 
 @Component
 class ReceiveChatMessageUsecase(
@@ -24,93 +30,104 @@ class ReceiveChatMessageUsecase(
         val chatId = command.conversationId
         val message = command.message
         val chat = command.chat
+        val target = resolveTarget(chatId, message) ?: return Result.Ignored
 
-        return when (message.type) {
-            IncomingMessageType.PASSIVE_MESSAGE -> receivePassive(chatId, message, chat)
-            IncomingMessageType.EXPLICIT_MENTION,
-            IncomingMessageType.ASSISTANT_MESSAGE -> receiveInvited(chatId, message, chat)
-        }
-    }
-
-    private suspend fun receivePassive(
-        chatId: ChatConversationId,
-        message: IncomingMessage,
-        chat: ChatPlatformAdapter,
-    ): Result {
-        if (!chatId.isThread) {
-            log.debug("{} ignored passive root message id={}", chatId.logLabel(), message.id)
-            return Result.Ignored
-        }
-        val conversationId = chatSubscriptions.find(chatId)
-        if (conversationId == null) {
-            log.debug(
-                "{} ignored unsubscribed passive message id={}",
-                chatId.logLabel(),
-                message.id,
-            )
-            return Result.Ignored
-        }
-
-        if (DeterministicParticipationClassifier.isUnsubscribeCommand(message.text)) {
-            chatSubscriptions.unsubscribe(chatId)
-            runCatching { chat.delivery.deliverUnsubscribedAck() }
-            log.info("{} unsubscribed via passive command id={}", chatId.logLabel(), message.id)
-            return Result.Unsubscribed
-        }
-
-        projects.findOrDiscover(conversationId.channelId, chat)
-            ?: return Result.ProjectDiscoveryFailed
-        users.record(message.sender, chat)
-        queue.enqueue(chatId, conversationId, message, chat)
-        return Result.Enqueued(conversationId)
-    }
-
-    private suspend fun receiveInvited(
-        chatId: ChatConversationId,
-        message: IncomingMessage,
-        chat: ChatPlatformAdapter,
-    ): Result {
-        val targetConversationId = resolveInvitedConversationId(chatId, message)
-        val subscriptionChatId = chatId.copy(threadId = targetConversationId.threadId)
-
-        if (DeterministicParticipationClassifier.isUnsubscribeCommand(message.text)) {
-            chatSubscriptions.unsubscribe(subscriptionChatId)
-            runCatching { chat.delivery.deliverUnsubscribedAck() }
-            log.info("{} unsubscribed via command id={}", chatId.logLabel(), message.id)
+        if (
+            message.type == IncomingMessageType.EXPLICIT_MENTION &&
+                UNSUBSCRIBE_COMMAND_RE.containsMatchIn(message.text)
+        ) {
+            unsubscribe(chatId, target.subscriptionChatId, message.id, chat)
             return Result.Unsubscribed
         }
 
         val project =
-            projects.findOrDiscover(targetConversationId.channelId, chat)
+            projects.findOrDiscover(target.conversationId.channelId, chat)
                 ?: return Result.ProjectDiscoveryFailed
         val conversationId =
-            chatSubscriptions.subscribe(subscriptionChatId, requireNotNull(project.id))
+            if (target.invited) {
+                chatSubscriptions.subscribe(target.subscriptionChatId, requireNotNull(project.id))
+            } else {
+                target.conversationId
+            }
+
         users.record(message.sender, chat)
-        queue.enqueue(chatId, conversationId, message, chat)
-        return Result.Enqueued(conversationId)
+        val enqueued = queue.enqueue(chatId, conversationId, message, chat)
+        return if (enqueued) Result.Enqueued(conversationId) else Result.Ignored
     }
 
-    private fun resolveInvitedConversationId(
-        chatId: ChatConversationId,
-        message: IncomingMessage,
-    ): ConversationId =
+    private fun resolveTarget(chatId: ChatConversationId, message: IncomingMessage): Target? =
         when (message.type) {
-            IncomingMessageType.EXPLICIT_MENTION ->
-                if (chatId.isThread) {
-                    ConversationId(chatId.channelId, chatId.threadId!!)
+            IncomingMessageType.PASSIVE_MESSAGE -> {
+                if (!chatId.isThread) {
+                    log.debug(
+                        "{} ignored passive root message id={}",
+                        chatId.logLabel(),
+                        message.id,
+                    )
+                    null
                 } else {
-                    ConversationId(chatId.channelId, message.id)
+                    val conversationId = chatSubscriptions.find(chatId)
+                    if (conversationId == null) {
+                        log.debug(
+                            "{} ignored unsubscribed passive message id={}",
+                            chatId.logLabel(),
+                            message.id,
+                        )
+                        null
+                    } else {
+                        Target(conversationId, chatId, invited = false)
+                    }
                 }
-            IncomingMessageType.ASSISTANT_MESSAGE ->
-                ConversationId(
-                    channelId = chatId.channelId,
-                    threadId =
-                        chatId.threadId
-                            ?: if (chatId.isDM) ""
-                            else error("A channel continuation requires a thread id"),
+            }
+            IncomingMessageType.EXPLICIT_MENTION -> {
+                val threadId = if (chatId.isThread) chatId.threadId!! else message.id
+                Target(
+                    conversationId = ConversationId(chatId.channelId, threadId),
+                    subscriptionChatId = chatId.copy(threadId = threadId),
+                    invited = true,
                 )
-            IncomingMessageType.PASSIVE_MESSAGE -> error("Passive messages cannot be invited")
+            }
+            IncomingMessageType.ASSISTANT_MESSAGE -> {
+                val threadId =
+                    chatId.threadId
+                        ?: if (chatId.isDM) ""
+                        else error("A channel continuation requires a thread id")
+                Target(
+                    conversationId = ConversationId(chatId.channelId, threadId),
+                    subscriptionChatId = chatId.copy(threadId = threadId),
+                    invited = true,
+                )
+            }
         }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun unsubscribe(
+        chatId: ChatConversationId,
+        subscriptionChatId: ChatConversationId,
+        messageId: String,
+        chat: ChatPlatformAdapter,
+    ) {
+        chatSubscriptions.unsubscribe(subscriptionChatId)
+        log.info("{} unsubscribed via command id={}", chatId.logLabel(), messageId)
+        try {
+            chat.delivery.deliverUnsubscribedAck()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            log.warn(
+                "{} failed to deliver unsubscribe acknowledgement id={}",
+                chatId.logLabel(),
+                messageId,
+                error,
+            )
+        }
+    }
+
+    private data class Target(
+        val conversationId: ConversationId,
+        val subscriptionChatId: ChatConversationId,
+        val invited: Boolean,
+    )
 
     data class Command(
         val conversationId: ChatConversationId,

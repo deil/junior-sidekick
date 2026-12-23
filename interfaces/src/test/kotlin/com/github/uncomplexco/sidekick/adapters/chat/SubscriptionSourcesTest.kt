@@ -1,33 +1,43 @@
 package com.github.uncomplexco.sidekick.adapters.chat
 
 import com.github.uncomplexco.sidekick.adapters.slack.toConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
+import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmission
-import com.github.uncomplexco.sidekick.application.turn.TurnAdmissionDecision
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
+import com.github.uncomplexco.sidekick.testing.StubChatAdapter
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
+import com.github.uncomplexco.sidekick.testing.usersService
+import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.model.event.AppMentionEvent
 import com.slack.api.model.event.MessageEvent
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertSame
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 
 class SubscriptionSourcesTest {
-    private val chatSessions = InMemoryChatSessions()
-    private val admission = TurnAdmission(chatSessions.chatSubscriptions)
-
     @Test
     fun `Slack root mention mid-thread mention and passive reply share the root source`() =
-        runBlocking {
+        subscriptionTest(ChatPlatform.SLACK) {
             val root = mention("C123", "1700000000.000001")
             val nested = mention("C123", "1700000000.000002", "1700000000.000001")
             val reply =
@@ -36,16 +46,16 @@ class SubscriptionSourcesTest {
                     ts = "1700000000.000003"
                     threadTs = "1700000000.000001"
                 }
-            subscribe(root.toConversationId(), root.ts)
+            receiveEnqueued(root.toConversationId(), root.ts)
 
-            val mentioned = subscribe(nested.toConversationId(), nested.ts)
+            val mentioned = receiveEnqueued(nested.toConversationId(), nested.ts)
             val continued =
-                admit(reply.toConversationId(), reply.ts, IncomingMessageType.PASSIVE_MESSAGE)
+                receive(reply.toConversationId(), reply.ts, IncomingMessageType.PASSIVE_MESSAGE)
 
             assertEquals(ConversationId("C123", "1700000000.000001"), mentioned)
             assertEquals(
                 mentioned,
-                assertIs<TurnAdmissionDecision.Admitted>(continued).conversationId,
+                assertIs<ReceiveChatMessageUsecase.Result.Enqueued>(continued).conversationId,
             )
             assertEquals(
                 setOf("C123:1700000000.000001"),
@@ -54,39 +64,42 @@ class SubscriptionSourcesTest {
         }
 
     @Test
-    fun `Slack roots are distinct by both channel and timestamp`() = runBlocking {
-        val first = mention("C123", "1700000000.000001")
-        val second = mention("C123", "1700000000.000002")
-        val other = mention("C456", "1700000000.000001")
+    fun `Slack roots are distinct by both channel and timestamp`() =
+        subscriptionTest(ChatPlatform.SLACK) {
+            val first = mention("C123", "1700000000.000001")
+            val second = mention("C123", "1700000000.000002")
+            val other = mention("C456", "1700000000.000001")
 
-        subscribe(first.toConversationId(), first.ts)
-        subscribe(second.toConversationId(), second.ts)
-        subscribe(other.toConversationId(), other.ts)
+            receiveEnqueued(first.toConversationId(), first.ts)
+            receiveEnqueued(second.toConversationId(), second.ts)
+            receiveEnqueued(other.toConversationId(), other.ts)
 
-        assertEquals(
-            setOf("C123:1700000000.000001"),
-            uids("slack:Thread", "C123:1700000000.000001"),
-        )
-        assertEquals(
-            setOf("C123:1700000000.000002"),
-            uids("slack:Thread", "C123:1700000000.000002"),
-        )
-        assertEquals(
-            setOf("C456:1700000000.000001"),
-            uids("slack:Thread", "C456:1700000000.000001"),
-        )
-    }
+            assertEquals(
+                setOf("C123:1700000000.000001"),
+                uids("slack:Thread", "C123:1700000000.000001"),
+            )
+            assertEquals(
+                setOf("C123:1700000000.000002"),
+                uids("slack:Thread", "C123:1700000000.000002"),
+            )
+            assertEquals(
+                setOf("C456:1700000000.000001"),
+                uids("slack:Thread", "C456:1700000000.000001"),
+            )
+        }
 
     @Test
     fun `unthreaded Slack assistant messages share a source distinct from assistant threads`() =
-        runBlocking {
+        subscriptionTest(ChatPlatform.SLACK, ChannelVisibility.DIRECT_MESSAGE) {
             val dm = ChatConversationId("D123")
             val thread = dm.copy(threadId = "1700000000.000001")
 
-            val first = subscribe(dm, "1700000000.000001", IncomingMessageType.ASSISTANT_MESSAGE)
-            val second = subscribe(dm, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
+            val first =
+                receiveEnqueued(dm, "1700000000.000001", IncomingMessageType.ASSISTANT_MESSAGE)
+            val second =
+                receiveEnqueued(dm, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
             val threaded =
-                subscribe(thread, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
+                receiveEnqueued(thread, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
 
             assertEquals(ConversationId("D123", ""), first)
             assertEquals(first, second)
@@ -99,99 +112,152 @@ class SubscriptionSourcesTest {
         }
 
     @Test
-    fun `Discord thread replies use their own thread channel as the source`() = runBlocking {
-        val first = ChatConversationId("100", "200", ChatPlatform.DISCORD)
-        val second = ChatConversationId("100", "201", ChatPlatform.DISCORD)
-        subscribe(first, "300")
-        subscribe(second, "301")
+    fun `Discord thread replies use their own thread channel as the source`() =
+        subscriptionTest(ChatPlatform.DISCORD) {
+            val first = ChatConversationId("100", "200", ChatPlatform.DISCORD)
+            val second = ChatConversationId("100", "201", ChatPlatform.DISCORD)
+            receiveEnqueued(first, "300")
+            receiveEnqueued(second, "301")
 
-        val continued = admit(first, "302", IncomingMessageType.PASSIVE_MESSAGE)
-        val other = admit(second, "303", IncomingMessageType.PASSIVE_MESSAGE)
+            val continued = receive(first, "302", IncomingMessageType.PASSIVE_MESSAGE)
+            val other = receive(second, "303", IncomingMessageType.PASSIVE_MESSAGE)
 
-        assertEquals(
-            ConversationId("100", "200"),
-            assertIs<TurnAdmissionDecision.Admitted>(continued).conversationId,
-        )
-        assertEquals(
-            ConversationId("100", "201"),
-            assertIs<TurnAdmissionDecision.Admitted>(other).conversationId,
-        )
-        assertEquals(setOf("100:200"), uids("discord:Thread", "200"))
-        assertEquals(setOf("100:201"), uids("discord:Thread", "201"))
-    }
+            assertEquals(
+                ConversationId("100", "200"),
+                assertIs<ReceiveChatMessageUsecase.Result.Enqueued>(continued).conversationId,
+            )
+            assertEquals(
+                ConversationId("100", "201"),
+                assertIs<ReceiveChatMessageUsecase.Result.Enqueued>(other).conversationId,
+            )
+            assertEquals(setOf("100:200"), uids("discord:Thread", "200"))
+            assertEquals(setOf("100:201"), uids("discord:Thread", "201"))
+        }
 
     @Test
-    fun `Discord guild root mention and subsequent reply share the thread source`() = runBlocking {
-        val guildChannel = ChatConversationId("100", platform = ChatPlatform.DISCORD)
-        val threadChannel = ChatConversationId("100", "200", ChatPlatform.DISCORD)
-        subscribe(guildChannel, "200")
+    fun `Discord guild root mention and subsequent reply share the thread source`() =
+        subscriptionTest(ChatPlatform.DISCORD) {
+            val guildChannel = ChatConversationId("100", platform = ChatPlatform.DISCORD)
+            val threadChannel = ChatConversationId("100", "200", ChatPlatform.DISCORD)
+            receiveEnqueued(guildChannel, "200")
 
-        val continued = admit(threadChannel, "300", IncomingMessageType.PASSIVE_MESSAGE)
+            val continued = receive(threadChannel, "300", IncomingMessageType.PASSIVE_MESSAGE)
 
-        assertEquals(
-            ConversationId("100", "200"),
-            assertIs<TurnAdmissionDecision.Admitted>(continued).conversationId,
-        )
-        assertEquals(setOf("100:200"), uids("discord:Thread", "200"))
-    }
+            assertEquals(
+                ConversationId("100", "200"),
+                assertIs<ReceiveChatMessageUsecase.Result.Enqueued>(continued).conversationId,
+            )
+            assertEquals(setOf("100:200"), uids("discord:Thread", "200"))
+        }
 
     @Test
     fun `Discord root mentions in the same guild channel get distinct thread sources`() =
-        runBlocking {
+        subscriptionTest(ChatPlatform.DISCORD) {
             val channel = ChatConversationId("100", platform = ChatPlatform.DISCORD)
 
-            subscribe(channel, "200")
-            subscribe(channel, "201")
+            receiveEnqueued(channel, "200")
+            receiveEnqueued(channel, "201")
 
             assertEquals(setOf("100:200"), uids("discord:Thread", "200"))
             assertEquals(setOf("100:201"), uids("discord:Thread", "201"))
         }
 
     @Test
-    fun `Discord unmentioned guild channel message has no subscription source`() {
-        val channel = ChatConversationId("100", platform = ChatPlatform.DISCORD)
+    fun `Discord unmentioned guild channel message has no subscription source`() =
+        subscriptionTest(ChatPlatform.DISCORD) {
+            val channel = ChatConversationId("100", platform = ChatPlatform.DISCORD)
 
-        val decision = admit(channel, "200", IncomingMessageType.PASSIVE_MESSAGE)
+            val decision = receive(channel, "200", IncomingMessageType.PASSIVE_MESSAGE)
+            awaitQueueIdle()
 
-        assertSame(TurnAdmissionDecision.Ignore, decision)
-    }
+            assertSame(ReceiveChatMessageUsecase.Result.Ignored, decision)
+            assertEquals(emptyList(), dispatchedIds.toList())
+        }
 
     @Test
-    fun `Discord DM messages use the same DM channel source`() = runBlocking {
-        val channel =
-            ChatConversationId(
-                "100",
-                platform = ChatPlatform.DISCORD,
-                kind = ChatConversationKind.DIRECT_MESSAGE,
-            )
+    fun `Discord DM messages use the same DM channel source`() =
+        subscriptionTest(ChatPlatform.DISCORD, ChannelVisibility.DIRECT_MESSAGE) {
+            val channel =
+                ChatConversationId(
+                    "100",
+                    platform = ChatPlatform.DISCORD,
+                    kind = ChatConversationKind.DIRECT_MESSAGE,
+                )
 
-        val first = subscribe(channel, "200", IncomingMessageType.ASSISTANT_MESSAGE)
-        val second = subscribe(channel, "201", IncomingMessageType.ASSISTANT_MESSAGE)
+            val first = receiveEnqueued(channel, "200", IncomingMessageType.ASSISTANT_MESSAGE)
+            val second = receiveEnqueued(channel, "201", IncomingMessageType.ASSISTANT_MESSAGE)
 
-        assertEquals(ConversationId("100", ""), first)
-        assertEquals(first, second)
-        assertEquals(setOf("100:"), uids("discord:DM", "100"))
+            assertEquals(ConversationId("100", ""), first)
+            assertEquals(first, second)
+            assertEquals(setOf("100:"), uids("discord:DM", "100"))
+        }
+
+    private fun subscriptionTest(
+        platform: ChatPlatform,
+        visibility: ChannelVisibility = ChannelVisibility.PRIVATE,
+        test: suspend Fixture.() -> Unit,
+    ) = runBlocking {
+        val scopeJob = SupervisorJob()
+        try {
+            val fixture = Fixture(platform, visibility, scopeJob)
+            fixture.test()
+            fixture.awaitQueueIdle()
+        } finally {
+            withTimeout(5_000) { scopeJob.cancelAndJoin() }
+        }
     }
 
-    private suspend fun subscribe(
-        chatId: ChatConversationId,
-        messageId: String,
-        type: IncomingMessageType = IncomingMessageType.EXPLICIT_MENTION,
-    ): ConversationId {
-        val admitted = assertIs<TurnAdmissionDecision.Admitted>(admit(chatId, messageId, type))
-        return chatSessions.chatSubscriptions.subscribe(admitted.subscriptionChatId, 1)
-    }
-
-    private fun admit(chatId: ChatConversationId, messageId: String, type: IncomingMessageType) =
-        admission.admit(
-            IncomingBatch(
-                chatId,
-                listOf(IncomingMessage(messageId, 0, MessageAuthor("user", "User"), "hello", type)),
+    private class Fixture(
+        platform: ChatPlatform,
+        visibility: ChannelVisibility,
+        private val scopeJob: Job,
+    ) {
+        val dispatchedIds = ConcurrentLinkedQueue<String>()
+        private val chatSessions = InMemoryChatSessions()
+        private val chat = StubChatAdapter(channelLookup = { ChatChannelDetails(visibility) })
+        private val queue =
+            incomingMessageQueue(
+                SidekickCoroutineScope(CoroutineScope(scopeJob)),
+                InMemoryIncomingMessagesRepository(),
+            ) { _, batch, _, _ ->
+                dispatchedIds.addAll(batch.messages.map { it.id })
+            }
+        private val usecase =
+            ReceiveChatMessageUsecase(
+                queue,
+                chatSessions.chatSubscriptions,
+                Projects(InMemoryProjectsRepository(), platform),
+                usersService(),
             )
-        )
 
-    private fun uids(type: String, key: String): Set<String> =
-        chatSessions.subscriptions.findSessionUids(SubscriptionSource(type, key))
+        suspend fun receiveEnqueued(
+            chatId: ChatConversationId,
+            messageId: String,
+            type: IncomingMessageType = IncomingMessageType.EXPLICIT_MENTION,
+        ): ConversationId =
+            assertIs<ReceiveChatMessageUsecase.Result.Enqueued>(receive(chatId, messageId, type))
+                .conversationId
+
+        suspend fun receive(
+            chatId: ChatConversationId,
+            messageId: String,
+            type: IncomingMessageType,
+        ): ReceiveChatMessageUsecase.Result =
+            usecase.execute(
+                ReceiveChatMessageUsecase.Command(
+                    chatId,
+                    IncomingMessage(messageId, 0, MessageAuthor("user", "User"), "hello", type),
+                    chat,
+                )
+            )
+
+        suspend fun awaitQueueIdle() {
+            withTimeout(5_000) { scopeJob.children.toList().forEach { it.join() } }
+        }
+
+        fun uids(type: String, key: String): Set<String> =
+            chatSessions.subscriptions.findSessionUids(SubscriptionSource(type, key))
+    }
 
     private fun mention(channelId: String, timestamp: String, rootTimestamp: String? = null) =
         AppMentionEvent().apply {

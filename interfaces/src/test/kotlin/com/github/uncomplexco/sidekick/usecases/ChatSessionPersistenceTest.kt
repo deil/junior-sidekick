@@ -329,7 +329,16 @@ class ChatSessionPersistenceTest {
         val otherSource = SubscriptionSource("test:Other", "other")
         fixture.persistence.subscriptions.subscribe(original.uid, otherSource)
 
-        val unsubscribed = ingress.run(threadInput(platform, chat, "stop", "unsubscribe"))
+        val unsubscribed =
+            ingress.run(
+                threadInput(
+                    platform,
+                    chat,
+                    "stop",
+                    "<@UBOT> unsubscribe",
+                    IncomingMessageType.EXPLICIT_MENTION,
+                )
+            )
         val ignored = ingress.run(threadInput(platform, chat, "ignored", "What happened next?"))
 
         assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, unsubscribed)
@@ -353,7 +362,15 @@ class ChatSessionPersistenceTest {
             val chat = StubChatAdapter(channels = mapOf("channel" to channelDetails))
             initial.run(firstMention(platform, chat))
             val original = fixture.persistence.committedSessions().single()
-            initial.run(threadInput(platform, chat, "stop", "unsubscribe"))
+            initial.run(
+                threadInput(
+                    platform,
+                    chat,
+                    "stop",
+                    "<@UBOT> unsubscribe",
+                    IncomingMessageType.EXPLICIT_MENTION,
+                )
+            )
             val resume =
                 fixture.ingress(
                     AgentTurnExecutor { turn, _, _ ->
@@ -422,7 +439,15 @@ class ChatSessionPersistenceTest {
                 }
             )
 
-        ingress.run(threadInput(platform, chat, "unsubscribe", "unsubscribe"))
+        ingress.run(
+            threadInput(
+                platform,
+                chat,
+                "unsubscribe",
+                "<@UBOT> unsubscribe",
+                IncomingMessageType.EXPLICIT_MENTION,
+            )
+        )
         val unsubscribedUids = fixture.persistence.subscriptions.findSessionUids(source)
         val unsubscribedProject = fixture.committedProject()
         val unsubscribedSessions = fixture.persistence.committedSessions()
@@ -464,7 +489,7 @@ class ChatSessionPersistenceTest {
     }
 
     @Test
-    fun `passive unsubscribe removes the route to the stored session UID`() = runBlocking {
+    fun `explicit unsubscribe removes the route to the stored session UID`() = runBlocking {
         val fixture = Fixture(dir, ChatPlatform.DISCORD)
         val project = fixture.recordProject()
         val original =
@@ -479,7 +504,15 @@ class ChatSessionPersistenceTest {
         val result =
             fixture
                 .replyingIngress()
-                .run(threadInput(ChatPlatform.DISCORD, chat, "stop", "unsubscribe"))
+                .run(
+                    threadInput(
+                        ChatPlatform.DISCORD,
+                        chat,
+                        "stop",
+                        "<@UBOT> unsubscribe",
+                        IncomingMessageType.EXPLICIT_MENTION,
+                    )
+                )
 
         assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
         assertEquals(listOf(original), fixture.persistence.committedSessions())

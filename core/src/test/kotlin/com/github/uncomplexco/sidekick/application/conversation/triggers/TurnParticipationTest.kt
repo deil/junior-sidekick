@@ -24,7 +24,6 @@ import com.github.uncomplexco.sidekick.application.turn.TurnParticipationReason
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -100,31 +99,6 @@ class TurnParticipationTest {
                     TurnParticipationDecision.Respond(TurnParticipationReason.EXPLICIT_MENTION),
                     decision,
                 )
-                verifyNoInteractions(llm)
-            }
-
-        @Test
-        fun `later unsubscribe is not turned into an explicit mention by another message`() =
-            runBlocking {
-                // Arrange
-                val config = config()
-                val llm = mock(LlmParticipationClassifier::class.java)
-                val participation =
-                    TurnParticipation(config, DeterministicParticipationClassifier(), llm)
-                val messages =
-                    listOf(
-                        incoming("m1", "help", type = IncomingMessageType.EXPLICIT_MENTION),
-                        incoming("m2", "unsubscribe"),
-                    )
-
-                // Act
-                val decision =
-                    participation.decide(
-                        TurnParticipationInput(messages, recordedBatch(config, messages))
-                    )
-
-                // Assert
-                assertIs<TurnParticipationDecision.Unsubscribe>(decision)
                 verifyNoInteractions(llm)
             }
 

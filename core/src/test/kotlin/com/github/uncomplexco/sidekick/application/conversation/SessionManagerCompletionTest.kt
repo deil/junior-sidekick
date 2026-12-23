@@ -106,8 +106,8 @@ class SessionManagerCompletionTest {
     @Nested
     inner class SkippedTurns {
         @ParameterizedTest
-        @ValueSource(strings = ["ACKNOWLEDGMENT", "UNSUBSCRIBE_COMMAND", "AGENT_FAILURE"])
-        fun `skip unsubscribe and agent failure apply the same outcome to the whole batch`(
+        @ValueSource(strings = ["ACKNOWLEDGMENT", "USER_STOPPED", "AGENT_FAILURE"])
+        fun `skip stop and agent failure apply the same outcome to the whole batch`(
             reason: String
         ) = runBlocking {
             // Arrange

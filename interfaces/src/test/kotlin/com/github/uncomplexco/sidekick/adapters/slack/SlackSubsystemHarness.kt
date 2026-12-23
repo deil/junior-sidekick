@@ -1,0 +1,348 @@
+package com.github.uncomplexco.sidekick.adapters.slack
+
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
+import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.chat.BatchKey
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.core.Project
+import com.github.uncomplexco.sidekick.application.core.Projects
+import com.github.uncomplexco.sidekick.application.core.Session
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
+import com.github.uncomplexco.sidekick.application.core.User
+import com.github.uncomplexco.sidekick.application.core.UsersService
+import com.github.uncomplexco.sidekick.application.runtime.SharedContext
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
+import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryUsersRepository
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
+import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
+import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
+import com.slack.api.Slack
+import com.slack.api.app_backend.SlackSignature
+import com.slack.api.bolt.AppConfig
+import com.slack.api.bolt.request.RequestHeaders
+import com.slack.api.bolt.request.builtin.EventRequest
+import com.slack.api.bolt.response.Response
+import com.slack.api.methods.response.conversations.ConversationsInfoResponse
+import com.slack.api.methods.response.users.UsersInfoResponse
+import com.slack.api.model.Conversation
+import com.slack.api.model.User as SlackUser
+import java.nio.file.Path
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+
+internal data class EnqueuedEntry(
+    val key: BatchKey,
+    val message: IncomingMessage,
+)
+
+internal data class DispatchedBatch(
+    val conversationId: ConversationId,
+    val chatConversationId: ChatConversationId,
+    val messages: List<IncomingMessage>,
+)
+
+internal class SlackSubsystemHarness(
+    dir: Path,
+    onBatch:
+        suspend (
+            ConversationId,
+            IncomingBatch,
+            ChatPlatformAdapter,
+            SteeringInbox,
+        ) -> Unit =
+        { _, _, _, _ ->
+        },
+) : AutoCloseable {
+    val slack =
+        SlackActivityApi { 0L }
+            .apply {
+                userDetails = ::defaultSlackUser
+                channelDetails = { channelId ->
+                    ConversationsInfoResponse().apply {
+                        isOk = true
+                        channel =
+                            Conversation().apply {
+                                id = channelId
+                                isIm = channelId.startsWith("D")
+                                name = if (isIm) null else "channel-$channelId"
+                            }
+                    }
+                }
+            }
+    val chatSessions = InMemoryChatSessions()
+    val projectsRepo = InMemoryProjectsRepository()
+    val usersRepo = InMemoryUsersRepository()
+
+    private val recordedEnqueued = RecordingIncomingMessagesRepository()
+    private val recordedDispatched = mutableListOf<DispatchedBatch>()
+    private val scopeJob = SupervisorJob()
+    private val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
+    private val eventExecutor = SlackEventExecutor()
+    private val config = AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString())
+    private val queue =
+        incomingMessageQueue(scope, recordedEnqueued) { conversationId, batch, chat, inbox ->
+            synchronized(recordedDispatched) {
+                recordedDispatched +=
+                    DispatchedBatch(conversationId, batch.conversationId, batch.messages)
+            }
+            onBatch(conversationId, batch, chat, inbox)
+        }
+    private val receiveChatMessage =
+        ReceiveChatMessageUsecase(
+            queue,
+            chatSessions.chatSubscriptions,
+            Projects(projectsRepo, ChatPlatform.SLACK),
+            UsersService(usersRepo),
+        )
+    private val fileIngestor =
+        SlackFileIngestor(
+            "xoxb-test",
+            virtualPathsFactory(config, ChatPlatform.SLACK),
+            object : ImageSummarizer {
+                override suspend fun summarize(imagePath: Path): ImageSummarizer.Result =
+                    error("No image summarization expected")
+            },
+        )
+    private val appConfig =
+        AppConfig.builder()
+            .slack(
+                object : Slack() {
+                    override fun methods() = slack.client
+
+                    override fun methods(token: String?) = slack.client
+
+                    override fun methods(token: String?, teamId: String?) = slack.client
+                }
+            )
+            .singleTeamBotToken("xoxb-test")
+            .signingSecret(SIGNING_SECRET)
+            .build()
+    private val app: com.slack.api.bolt.App
+    private val signatureGenerator = SlackSignature.Generator(SIGNING_SECRET)
+
+    init {
+        usernamesCache.clear()
+        app =
+            SlackAppFactory()
+                .slackApp(
+                    agentConfig = config,
+                    slackAdapterConfig = appConfig,
+                    sharedContext = SharedContext(),
+                    slackBotProfile = SlackBotProfile(),
+                    eventDeduper = HandledEventsDeduper(),
+                    receiveChatMessage = receiveChatMessage,
+                    slackFileIngestor = fileIngestor,
+                    scope = scope,
+                    incomingMessages = queue,
+                    slackLookups = SlackApiClientImpl(),
+                    renderer = ChatUiRenderer(),
+                    eventExecutor = eventExecutor,
+                )
+    }
+
+    val enqueued: List<EnqueuedEntry>
+        get() = recordedEnqueued.entries()
+
+    val enqueuedMessageIds: List<String>
+        get() = recordedEnqueued.entries().map { it.message.id }
+
+    val dispatched: List<DispatchedBatch>
+        get() = synchronized(recordedDispatched) { recordedDispatched.toList() }
+
+    val replies: List<String>
+        get() = slack.replies.map { it.text }
+
+    fun project(channelId: String): Project? = projectsRepo.findByUid(channelId)
+
+    fun session(uid: String): Session? = chatSessions.sessions.findByUid(uid)
+
+    fun subscribedUids(channelId: String, threadId: String): Set<String> =
+        chatSessions.subscriptions.findSessionUids(
+            SubscriptionSource("slack:Thread", "$channelId:$threadId")
+        )
+
+    fun user(chatId: String): User? = usersRepo.findByChatId(chatId)
+
+    fun publishAppMention(
+        channel: String,
+        ts: String,
+        text: String,
+        user: String = "U_ALICE",
+        threadTs: String? = null,
+    ): Response {
+        val threadField = threadTs?.let { ""","thread_ts":"$it"""" }.orEmpty()
+        return publishRawEvent(
+            """{"type":"app_mention","channel":"$channel","ts":"$ts",""" +
+                """"user":"$user","text":"$text"$threadField}"""
+        )
+    }
+
+    fun publishMessage(
+        channel: String,
+        ts: String,
+        text: String,
+        user: String = "U_ALICE",
+        threadTs: String? = null,
+        channelType: String = "channel",
+    ): Response {
+        val threadField = threadTs?.let { ""","thread_ts":"$it"""" }.orEmpty()
+        return publishRawEvent(
+            """{"type":"message","channel":"$channel","channel_type":"$channelType",""" +
+                """"ts":"$ts","user":"$user","text":"$text"$threadField}"""
+        )
+    }
+
+    fun publishFileShare(
+        channel: String,
+        ts: String,
+        text: String,
+        fileId: String,
+        downloadUrl: String = "https://files.slack.com/$fileId",
+        user: String = "U_ALICE",
+        threadTs: String? = null,
+        channelType: String = "channel",
+    ): Response {
+        val threadField = threadTs?.let { ""","thread_ts":"$it"""" }.orEmpty()
+        val fileJson =
+            """{"id":"$fileId","name":"$fileId.txt","mimetype":"text/plain",""" +
+                """"filetype":"text","permalink":"https://slack.example/$fileId",""" +
+                """"url_private_download":"$downloadUrl"}"""
+        return publishRawEvent(
+            """{"type":"message","subtype":"file_share","channel":"$channel",""" +
+                """"channel_type":"$channelType","ts":"$ts","user":"$user",""" +
+                """"text":"$text"$threadField,"files":[$fileJson]}"""
+        )
+    }
+
+    fun publishAssistantMessage(
+        channel: String,
+        threadTs: String,
+        ts: String,
+        text: String,
+        user: String = "U_ALICE",
+    ): Response =
+        publishMessage(
+            channel = channel,
+            ts = ts,
+            text = text,
+            user = user,
+            threadTs = threadTs,
+            channelType = "im",
+        )
+
+    fun publishAssistantFileShare(
+        channel: String,
+        threadTs: String,
+        ts: String,
+        text: String,
+        fileId: String,
+        downloadUrl: String = "https://files.slack.com/$fileId",
+        user: String = "U_ALICE",
+    ): Response =
+        publishFileShare(
+            channel = channel,
+            ts = ts,
+            text = text,
+            fileId = fileId,
+            downloadUrl = downloadUrl,
+            user = user,
+            threadTs = threadTs,
+            channelType = "im",
+        )
+
+    fun publishStop(
+        channel: String,
+        threadTs: String,
+        eventTs: String,
+        user: String = "U_ALICE",
+    ): Response =
+        publishRawEvent(
+            """{"type":"agent_session_stopped","channel":"$channel",""" +
+                """"thread_ts":"$threadTs","event_ts":"$eventTs","user":"$user"}"""
+        )
+
+    fun publishAppHomeOpened(user: String): Response =
+        publishRawEvent("""{"type":"app_home_opened","user":"$user","tab":"home"}""")
+
+    fun publishRawEvent(eventJson: String): Response {
+        val body = """{"type":"event_callback","team_id":"T123","event":$eventJson}"""
+        val timestamp = Instant.now().epochSecond.toString()
+        val signature = signatureGenerator.generate(timestamp, body)
+        val headers =
+            RequestHeaders(
+                mapOf(
+                    SlackSignature.HeaderNames.X_SLACK_REQUEST_TIMESTAMP to listOf(timestamp),
+                    SlackSignature.HeaderNames.X_SLACK_SIGNATURE to listOf(signature),
+                )
+            )
+        return app.run(EventRequest(body, headers))
+    }
+
+    fun awaitFifo() {
+        eventExecutor.executorService.submit {}.get(5, TimeUnit.SECONDS)
+    }
+
+    fun awaitQueueIdle() {
+        awaitFifo()
+        runBlocking { withTimeout(5_000) { scopeJob.children.toList().forEach { it.join() } } }
+    }
+
+    override fun close() {
+        eventExecutor.close()
+        scope.close()
+        runBlocking { withTimeout(5_000) { scopeJob.join() } }
+        app.executorService().shutdownNow()
+        usernamesCache.clear()
+    }
+
+    private class RecordingIncomingMessagesRepository : IncomingMessagesRepository {
+        private val delegate = InMemoryIncomingMessagesRepository()
+        private val recorded = mutableListOf<EnqueuedEntry>()
+
+        @Synchronized fun entries(): List<EnqueuedEntry> = recorded.toList()
+
+        override suspend fun append(key: BatchKey, message: IncomingMessage) {
+            synchronized(this) { recorded += EnqueuedEntry(key, message) }
+            delegate.append(key, message)
+        }
+
+        override suspend fun drain(key: BatchKey): List<IncomingMessage> = delegate.drain(key)
+    }
+
+    companion object {
+        private const val SIGNING_SECRET = "test-signing-secret"
+
+        fun defaultSlackUser(userId: String) =
+            UsersInfoResponse().apply {
+                isOk = true
+                user =
+                    SlackUser().apply {
+                        id = userId
+                        realName = "User $userId"
+                        teamId = "T123"
+                        isBot = false
+                        isRestricted = false
+                        isUltraRestricted = false
+                        profile =
+                            SlackUser.Profile().apply {
+                                email = "${userId.lowercase()}@example.com"
+                            }
+                    }
+            }
+    }
+}

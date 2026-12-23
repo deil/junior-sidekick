@@ -4,6 +4,7 @@ import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.agent.AgentSteering
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChannelKind
@@ -26,18 +27,24 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.core.Projects
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecision
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipationReason
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
@@ -776,7 +783,225 @@ class DiscordAdapterTest {
             scope.close()
         }
 
-    private fun jdaEvent(channel: MessageChannelUnion, text: String): MessageReceivedEvent {
+    @Test
+    fun `Discord guild thread passive command text steers and stays subscribed while non-leading nickname mention unsubscribes and resumes`() =
+        runBlocking {
+            val config =
+                AgentConfig(
+                    "Sidekick",
+                    dir.resolve("state").toString(),
+                    dir.resolve("workspace").toString(),
+                )
+            config.botUsername = "999"
+            val chatSessions = InMemoryChatSessions()
+            val store = FilesystemConversationStateStore(config, ChatPlatform.DISCORD)
+            val turn1Started = CompletableDeferred<Unit>()
+            val allowDrain = CompletableDeferred<Unit>()
+            val seenTurns = mutableListOf<List<String>>()
+            val turns =
+                listOf<suspend (RecordedTurn, AgentSteering) -> RecordedTurn>(
+                        { _, steer ->
+                            turn1Started.complete(Unit)
+                            allowDrain.await()
+                            checkNotNull(steer.drain())
+                        },
+                        { turn, _ -> turn },
+                        { turn, _ -> turn },
+                    )
+                    .iterator()
+            val coordinator =
+                TurnCoordinator(
+                    sessions =
+                        SessionManager(
+                            store,
+                            virtualPathsFactory(config, ChatPlatform.DISCORD),
+                            SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                            ProjectContexts(),
+                        ),
+                    participation =
+                        TurnParticipation(
+                            config,
+                            DeterministicParticipationClassifier(),
+                            ParticipationClassifier {
+                                TurnParticipationDecision.Respond(
+                                    TurnParticipationReason.CLASSIFIER
+                                )
+                            },
+                        ),
+                    agent =
+                        AgentTurnExecutor { turn, _, steer ->
+                            seenTurns += turns.next()(turn, steer).messages.map { it.id }
+                            TurnExecutionResult.Completed(
+                                AgentResponse("guild answer"),
+                                AgentStats("normal", AgentUsageStats()),
+                            )
+                        },
+                    skills = StubSkillsCatalog(),
+                )
+            val scopeJob = SupervisorJob()
+            val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
+            val usecase =
+                ReceiveChatMessageUsecase(
+                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    chatSessions.chatSubscriptions,
+                    Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
+                    usersService(),
+                )
+            val sent = mutableListOf<String>()
+            val ingress =
+                DiscordIngress(fileIngestor, runtimeScope) { conversationId, message, chat ->
+                    usecase.execute(
+                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
+                    )
+                }
+            val parent = mock(GuildMessageChannelUnion::class.java)
+            `when`(parent.id).thenReturn("123456789012345678")
+            `when`(parent.name).thenReturn("support")
+            val channel =
+                mock(
+                    MessageChannelUnion::class.java,
+                    withSettings().extraInterfaces(ThreadChannel::class.java),
+                )
+            val thread = channel as ThreadChannel
+            `when`(thread.id).thenReturn("thread-1")
+            `when`(thread.type).thenReturn(ChannelType.GUILD_PUBLIC_THREAD)
+            `when`(thread.parentMessageChannel).thenReturn(parent)
+            val guild = mock(Guild::class.java)
+            `when`(guild.id).thenReturn("456789012345678901")
+            `when`(thread.guild).thenReturn(guild)
+            val source = SubscriptionSource("discord:Thread", "thread-1")
+
+            suspend fun sendGuild(id: String, text: String) {
+                val event = jdaEvent(channel, text, id)
+                ingress.receive(event.toIncomingMessage(), "999") { reply ->
+                    sent += reply
+                    DiscordSentMessage("reply-$id", 1_789_000_001)
+                }
+            }
+
+            withTimeout(10_000) {
+                sendGuild("m1", "<@999> start")
+                turn1Started.await()
+                sendGuild("m2", "don't reply")
+                val routeDuringSteering = chatSessions.subscriptions.findSessionUids(source)
+                allowDrain.complete(Unit)
+                scopeJob.children.toList().forEach { it.join() }
+
+                sendGuild("m3", "unsubscribe")
+                scopeJob.children.toList().forEach { it.join() }
+                val routeAfterPassive = chatSessions.subscriptions.findSessionUids(source)
+
+                sendGuild("m4", "hey <@!999> unsubscribe")
+                val routeAfterExplicitUnsub = chatSessions.subscriptions.findSessionUids(source)
+
+                sendGuild("m5", "ignored passive")
+                sendGuild("m6", "<@999> resume")
+                scopeJob.children.toList().forEach { it.join() }
+
+                assertEquals(setOf("123456789012345678:thread-1"), routeDuringSteering)
+                assertEquals(setOf("123456789012345678:thread-1"), routeAfterPassive)
+                assertEquals(emptySet(), routeAfterExplicitUnsub)
+                assertEquals(
+                    setOf("123456789012345678:thread-1"),
+                    chatSessions.subscriptions.findSessionUids(source),
+                )
+                assertEquals(
+                    listOf(listOf("m1", "m2"), listOf("m3"), listOf("m6")),
+                    seenTurns,
+                )
+                assertEquals(
+                    listOf("m1", "m2", "m3", "m6"),
+                    store
+                        .load(ConversationId("123456789012345678", "thread-1"))
+                        .messages
+                        .filter { it.role == SessionMessageRole.USER }
+                        .map { it.id },
+                )
+                assertEquals("Unsubscribed. Mention me to resume", sent[2])
+            }
+            scope.close()
+        }
+
+    @Test
+    fun `Discord DM command text including bot mention syntax stays subscribed and runs normal turn`() =
+        runBlocking {
+            val config =
+                AgentConfig(
+                    "Sidekick",
+                    dir.resolve("state").toString(),
+                    dir.resolve("workspace").toString(),
+                )
+            config.botUsername = "999"
+            val chatSessions = InMemoryChatSessions()
+            val coordinator =
+                TurnCoordinator(
+                    sessions =
+                        SessionManager(
+                            FilesystemConversationStateStore(config, ChatPlatform.DISCORD),
+                            virtualPathsFactory(config, ChatPlatform.DISCORD),
+                            SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                            ProjectContexts(),
+                        ),
+                    participation =
+                        TurnParticipation(
+                            config,
+                            DeterministicParticipationClassifier(),
+                            mock(LlmParticipationClassifier::class.java) {
+                                error("classifier should not run for a DM")
+                            },
+                        ),
+                    agent =
+                        AgentTurnExecutor { _, _, _ ->
+                            TurnExecutionResult.Completed(
+                                AgentResponse("dm answer"),
+                                AgentStats("normal", AgentUsageStats()),
+                            )
+                        },
+                    skills = StubSkillsCatalog(),
+                )
+            val scopeJob = SupervisorJob()
+            val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
+            val usecase =
+                ReceiveChatMessageUsecase(
+                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    chatSessions.chatSubscriptions,
+                    Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
+                    usersService(),
+                )
+            val sent = mutableListOf<String>()
+            val ingress =
+                DiscordIngress(fileIngestor, runtimeScope) { conversationId, message, chat ->
+                    usecase.execute(
+                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
+                    )
+                }
+            val channel = mock(MessageChannelUnion::class.java)
+            `when`(channel.id).thenReturn("123456789012345678")
+            `when`(channel.name).thenReturn("discord-user")
+            `when`(channel.type).thenReturn(ChannelType.PRIVATE)
+
+            ingress.receive(jdaEvent(channel, "<@!999> unsubscribe").toIncomingMessage(), "999") {
+                reply ->
+                sent += reply
+                DiscordSentMessage("456789012345678901", 1_789_000_001)
+            }
+            withTimeout(5_000) { scopeJob.children.toList().forEach { it.join() } }
+
+            assertEquals(
+                setOf("123456789012345678:"),
+                chatSessions.subscriptions.findSessionUids(
+                    SubscriptionSource("discord:DM", "123456789012345678")
+                ),
+            )
+            assertTrue(sent.single().startsWith("dm answer\n\n-# normal · "))
+            scope.close()
+        }
+
+    private fun jdaEvent(
+        channel: MessageChannelUnion,
+        text: String,
+        messageId: String = "234567890123456789",
+    ): MessageReceivedEvent {
         val author = mock(User::class.java)
         `when`(author.id).thenReturn("345678901234567890")
         `when`(author.name).thenReturn("User")
@@ -785,7 +1010,7 @@ class DiscordAdapterTest {
         val jda = mock(JDA::class.java)
         `when`(jda.selfUser).thenReturn(bot)
         val message = mock(Message::class.java)
-        `when`(message.id).thenReturn("234567890123456789")
+        `when`(message.id).thenReturn(messageId)
         `when`(message.timeCreated)
             .thenReturn(Instant.ofEpochMilli(1_789_000_000).atOffset(ZoneOffset.UTC))
         `when`(message.author).thenReturn(author)

@@ -1219,6 +1219,92 @@ class TurnCoordinatorTest {
         assertEquals(emptyList(), lifecycle)
     }
 
+    @Test
+    fun `ends lifecycle even when begin throws`() = runBlocking {
+        // Arrange
+        val config = config()
+        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
+        val manager = conversationManager(config, store)
+        val events = mutableListOf<String>()
+        val base = chat(mutableListOf(), mutableListOf())
+        val failingBeginChat =
+            object : ChatPlatformAdapter by base {
+                override val lifecycle =
+                    object : TurnLifecycle by base.lifecycle {
+                        override fun begin() {
+                            events += "begin"
+                            error("begin failed")
+                        }
+
+                        override fun end() {
+                            events += "end"
+                        }
+                    }
+            }
+        val coordinator =
+            TurnCoordinator(
+                sessions = manager,
+                participation = participation(config),
+                agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
+                skills = StubSkillsCatalog(),
+            )
+
+        // Act / Assert
+        assertFailsWith<IllegalStateException> {
+            coordinator.runIncoming(
+                ChatConversationId("C123", "thread"),
+                incoming(1),
+                failingBeginChat,
+            )
+        }
+        assertEquals(listOf("begin", "end"), events)
+    }
+
+    @Test
+    fun `thread batch seeds history when any message is an explicit mention`() = runBlocking {
+        // Arrange
+        val config = config()
+        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
+        val manager = conversationManager(config, store)
+        val historyLoads = mutableListOf<ConversationId>()
+        val base = chat(mutableListOf(), mutableListOf())
+        val trackingChat =
+            object : ChatPlatformAdapter by base {
+                override suspend fun loadHistory(
+                    conversationId: ConversationId
+                ): List<ChatMessage> {
+                    historyLoads += conversationId
+                    return emptyList()
+                }
+            }
+        val coordinator =
+            TurnCoordinator(
+                sessions = manager,
+                participation = participation(config),
+                agent = AgentTurnExecutor { _, _, _ -> successfulResult() },
+                skills = StubSkillsCatalog(),
+            )
+        val conversation = ConversationId("C123", "thread")
+
+        // Act
+        coordinator.run(
+            TurnTrigger.Incoming(
+                conversation,
+                IncomingBatch(
+                    ChatConversationId("C123", "thread"),
+                    listOf(
+                        incoming(1, "hello", IncomingMessageType.PASSIVE_MESSAGE),
+                        incoming(2, "<@USIDEKICK> help", IncomingMessageType.EXPLICIT_MENTION),
+                    ),
+                ),
+                trackingChat,
+            )
+        )
+
+        // Assert
+        assertEquals(listOf(conversation), historyLoads)
+    }
+
     private fun conversationManager(
         config: AgentConfig,
         store: FilesystemConversationStateStore,

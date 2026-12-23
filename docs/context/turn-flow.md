@@ -22,7 +22,7 @@ A chat message can start a new session or continue an existing one. The queue dr
 
 - Triggered by one or more admitted `IncomingMessage` values in an `IncomingBatch`.
 - Belongs to exactly one session.
-- Starts after `TurnAdmission` returns `TurnAdmissionDecision.Admitted`.
+- Starts after `ReceiveChatMessageUsecase.execute()` admits and enqueues the message.
 - Has `TurnContext`: conversation id, turn id, `lastMessageId`, session files, prior session history, and compactions.
 - Carries the session intelligence level for this turn: `normal` by default, or `ultrathink` after the conversation has opted in.
 - Ends when Sidekick records one assistant reply for all batch messages or marks them skipped.
@@ -41,11 +41,14 @@ Slack adapter
   | - ChatPlatformAdapter
   |
   v
-Turn admission
+Ingress admission (ReceiveChatMessageUsecase)
   |
-  | TurnAdmission decides:
-  | - Ignore
-  | - Admitted(conversationId, seedHistory, explicitMention)
+  | resolves target session, handles live unsubscribe,
+  | discovers project, subscribes, records author, enqueues:
+  | - Enqueued(conversationId)
+  | - Unsubscribed
+  | - Ignored
+  | - ProjectDiscoveryFailed
   |
   v
 Turn processing
@@ -79,7 +82,7 @@ Turn processing
   |     v
   |   TurnParticipationDecision
   |
-  +-- Skip or Unsubscribe
+  +-- Skip
   |     |
   |     v
    |   SessionManager.markMessagesSkipped
@@ -132,16 +135,18 @@ The adapter owns Slack-specific work:
 
 Application code should not need raw Slack payloads after this stage.
 
-### Turn admission
+### Ingress admission
 
-`TurnAdmission` decides whether a normalized batch of messages from one chat conversation becomes a turn.
+`ReceiveChatMessageUsecase` admits individual messages before queueing.
 
-It returns either:
+It returns:
 
-- `TurnAdmissionDecision.Ignore`
-- `TurnAdmissionDecision.Admitted(conversationId, seedHistory, explicitMention)`
+- `Result.Enqueued(conversationId)`
+- `Result.Unsubscribed`
+- `Result.Ignored`
+- `Result.ProjectDiscoveryFailed`
 
-Admission also selects the session. A root app mention creates a session from the message id. A thread message maps to the thread session. A direct assistant message maps to the direct-message session.
+Admission selects the session, handles live explicit-mention unsubscribe commands immediately outside queued work, discovers or loads the channel's Project, subscribes invited sessions, and records each accepted message's author before enqueueing. A root app mention creates a session from the message id. A thread message maps to the thread session. A direct assistant message maps to the direct-message session.
 
 ### Session recording
 
@@ -158,11 +163,11 @@ Seeded messages are context. The batch is current turn input. `lastMessageId` id
 
 ### Turn participation
 
-`TurnParticipation` decides whether Sidekick should respond during an admitted turn. It returns `Respond`, `Skip`, or `Unsubscribe`.
+`TurnParticipation` decides whether Sidekick should respond during an admitted turn. It returns `Respond` or `Skip`.
 
 An attachment-only message is not empty. File-only DMs can trigger a response; passive thread messages still follow the usual participation rules.
 
-The latest unsubscribe request or explicit mention determines subscription and response precedence. Unsubscribe does not require a mention. Other deterministic checks apply per message:
+Any explicit mention in the batch responds. Other deterministic checks apply per message:
 
 - Explicit mentions reply.
 - Empty messages skip.
@@ -206,7 +211,7 @@ Session intelligence level is per conversation and defaults to `normal`. The `en
 
 When Sidekick responds, `ResponseDelivery` delivers the response and returns the chat message id/timestamp. Runtime-failure and unsubscribe notifications, status lines, and platform-specific message formatting are owned by its adapter implementation.
 
-After participation returns `Respond`, lifecycle reactions add `eyes` to every batch message. Successful delivery and persistence replace them with completion reactions. Agent or delivery failure removes processing reactions without adding completion reactions. Ignored, skipped, and unsubscribe batches do not receive processing reactions.
+After participation returns `Respond`, lifecycle reactions add `eyes` to every batch message. Successful delivery and persistence replace them with completion reactions. Agent or delivery failure removes processing reactions without adding completion reactions. Ignored and skipped batches do not receive processing reactions.
 
 `SessionManager.recordAssistantReply` marks all batch inputs replied, stores one assistant message, counts execution usage once, saves the session, and completes the turn.
 
@@ -216,7 +221,7 @@ When participation returns `Skip`, `SessionManager.markMessagesSkipped` records 
 
 A session is durable continuity. A turn is a single work unit.
 
-The turn boundary starts after `TurnAdmission` returns `TurnAdmissionDecision.Admitted`. It ends after one of:
+The turn boundary starts after `ReceiveChatMessageUsecase.execute()` enqueues an admitted message and the queue dispatches a batch. It ends after one of:
 
 - `SessionManager.recordAssistantReply`
 - `SessionManager.markMessagesSkipped`
@@ -228,9 +233,8 @@ The turn boundary starts after `TurnAdmission` returns `TurnAdmissionDecision.Ad
 ## Key files
 
 - `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/adapters/slack/SlackAppFactory.kt` - Slack event intake and mapping.
-- `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/usecases/ReceiveChatMessageUsecase.kt` - Queued and immediate incoming-message entry points.
+- `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/usecases/ReceiveChatMessageUsecase.kt` - Ingress admission, project discovery, subscription/unsubscribe handling, author recording, and queueing.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnCoordinator.kt` - Turn orchestration and completion/failure handling.
-- `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnAdmission.kt` - Batch admission and session selection.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnParticipation.kt` - Per-turn participation decision.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/conversation/SessionManager.kt` - Session state operations used during turns.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/conversation/Models.kt` - `ConversationId`, `ConversationState`, `SessionMessage`, compactions, inflight state.
