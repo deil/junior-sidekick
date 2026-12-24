@@ -1,25 +1,303 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.chat.SteeringInput
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.core.ProjectType
+import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
+import com.slack.api.bolt.response.Response
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
+import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
+import com.slack.api.model.Message
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 
 class SlackIngressRoutingTest {
     @TempDir lateinit var dir: Path
+
+    @ParameterizedTest(name = "DM text thread_ts={0} replies once in {1} for {2}")
+    @CsvSource(
+        ",1700000021.000,Help me draft a reply,",
+        ",1700000021.000,<@USIDEKICK> unsubscribe,",
+        "1700000020.000,1700000020.000,unsubscribe,Earlier Slack message",
+    )
+    fun `DM text admits an assistant message and replies under the expected root`(
+        threadTs: String?,
+        replyThread: String,
+        text: String,
+        expectedHistoryText: String?,
+    ) {
+        val loadedHistory = CompletableDeferred<List<String>>()
+        SlackSubsystemHarness(dir) { conversation, _, chat, _ ->
+                loadedHistory.complete(chat.loadHistory(conversation).map { it.text })
+                chat.delivery.deliver(AgentResponse("Answer"))
+            }
+            .use { slack ->
+                slack.slack.threadReplies = {
+                    ConversationsRepliesResponse().apply {
+                        isOk = true
+                        messages =
+                            listOf(
+                                Message().apply {
+                                    ts = "1700000020.000"
+                                    user = "U_ALICE"
+                                    this.text = "Earlier Slack message"
+                                }
+                            )
+                    }
+                }
+                val ts = "1700000021.000"
+                val ack =
+                    slack.publishMessage(
+                        "D300",
+                        ts,
+                        text,
+                        threadTs = threadTs,
+                        channelType = "im",
+                    )
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertAssistantDm(slack, "D300", ts, threadTs, replyThread)
+                assertEquals(text, slack.dispatched.single().messages.single().text)
+                assertEquals(emptyList(), slack.dispatched.single().messages.single().files)
+                assertEquals(
+                    listOfNotNull(expectedHistoryText),
+                    runBlocking { withTimeout(5_000) { loadedHistory.await() } },
+                )
+            }
+    }
+
+    @ParameterizedTest(name = "DM file share thread_ts={0} replies once in {1} for text {2}")
+    @CsvSource(
+        ",1700000022.000,''",
+        ",1700000022.000,<@USIDEKICK> unsubscribe",
+        "1700000020.000,1700000020.000,''",
+    )
+    fun `DM file share admits the file and replies under the expected root`(
+        threadTs: String?,
+        replyThread: String,
+        text: String,
+    ) {
+        SlackSubsystemHarness(dir) { _, _, chat, _ ->
+                chat.delivery.deliver(AgentResponse("Answer"))
+            }
+            .use { slack ->
+                val ts = "1700000022.000"
+                val ack =
+                    slack.publishFileShare(
+                        "D300",
+                        ts,
+                        text,
+                        "F_DM",
+                        threadTs = threadTs,
+                        channelType = "im",
+                    )
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertAssistantDm(slack, "D300", ts, threadTs, replyThread)
+                assertEquals(text, slack.dispatched.single().messages.single().text)
+                assertEquals(
+                    listOf(
+                        IncomingChatFile(
+                            id = "F_DM",
+                            name = "F_DM.txt",
+                            mimetype = "text/plain",
+                            filetype = "text",
+                            urlPrivateDownload = "https://files.slack.com/F_DM",
+                            permalink = "https://slack.example/F_DM",
+                            localPath = null,
+                        )
+                    ),
+                    slack.dispatched.single().messages.single().files,
+                )
+            }
+    }
+
+    @ParameterizedTest(name = "DM text redelivery thread_ts={0} keeps one reply in {1}")
+    @CsvSource(",1700000021.000", "1700000020.000,1700000020.000")
+    fun `DM text redelivery is acknowledged without another enqueue or reply`(
+        threadTs: String?,
+        replyThread: String,
+    ) =
+        assertDmRetry("1700000021.000", replyThread) { slack ->
+            slack.publishMessage(
+                "D300",
+                "1700000021.000",
+                "Help me draft a reply",
+                threadTs = threadTs,
+                channelType = "im",
+            )
+        }
+
+    @ParameterizedTest(name = "DM file share redelivery thread_ts={0} keeps one reply in {1}")
+    @CsvSource(",1700000022.000", "1700000020.000,1700000020.000")
+    fun `DM file share redelivery is acknowledged without another enqueue or reply`(
+        threadTs: String?,
+        replyThread: String,
+    ) =
+        assertDmRetry("1700000022.000", replyThread) { slack ->
+            slack.publishFileShare(
+                "D300",
+                "1700000022.000",
+                "",
+                "F_DM",
+                threadTs = threadTs,
+                channelType = "im",
+            )
+        }
+
+    private fun assertDmRetry(
+        messageId: String,
+        replyThread: String,
+        publish: (SlackSubsystemHarness) -> Response,
+    ) {
+        SlackSubsystemHarness(dir) { _, _, chat, _ ->
+                chat.delivery.deliver(AgentResponse("Answer"))
+            }
+            .use { slack ->
+                val expectedEnqueues = listOf(messageId)
+                val expectedReplies = listOf(Triple("D300", replyThread, "Answer"))
+                val original = publish(slack)
+                slack.awaitQueueIdle()
+                assertEquals(200, original.statusCode)
+                assertEquals(expectedEnqueues, slack.enqueuedMessageIds)
+                assertEquals(
+                    expectedReplies,
+                    slack.slack.replies.map { Triple(it.channel, it.threadTs, it.text) },
+                )
+
+                val retry = publish(slack)
+                slack.awaitQueueIdle()
+
+                assertEquals(200, retry.statusCode)
+                assertEquals(expectedEnqueues, slack.enqueuedMessageIds)
+                assertEquals(
+                    expectedReplies,
+                    slack.slack.replies.map { Triple(it.channel, it.threadTs, it.text) },
+                )
+            }
+    }
+
+    @Test
+    fun `a DM thread reply restores the missing subscription for an existing session`() {
+        SlackSubsystemHarness(dir).use { slack ->
+            val root = "1700000020.000"
+            val uid = "D300:1700000020.000"
+            val source = SubscriptionSource("slack:Thread", uid)
+            val initial = slack.publishMessage("D300", root, "Start", channelType = "im")
+            slack.awaitQueueIdle()
+            assertEquals(200, initial.statusCode)
+            val existing = assertNotNull(slack.session(uid))
+            assertTrue(slack.chatSessions.subscriptions.unsubscribe(uid, source))
+            assertEquals(emptySet(), slack.subscribedUids("D300", root))
+
+            val ack = slack.publishAssistantMessage("D300", root, "1700000021.000", "Continue")
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertEquals(listOf(root, "1700000021.000"), slack.enqueuedMessageIds)
+            assertEquals(existing, slack.session(uid))
+            assertEquals(setOf(uid), slack.subscribedUids("D300", root))
+        }
+    }
+
+    @Test
+    fun `root DM from a bot is acknowledged without admitting it`() {
+        SlackSubsystemHarness(dir).use { slack ->
+            val ack =
+                slack.publishRawEvent(
+                    """{"type":"message","channel":"D300","channel_type":"im",""" +
+                        """"ts":"1700000021.000","user":"U_OTHER_BOT","bot_id":"B_OTHER","text":"Hi"}"""
+                )
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertNull(slack.session("D300:1700000021.000"))
+            assertEquals(emptyList(), slack.enqueued)
+        }
+    }
+
+    @Test
+    fun `root file share from Sidekick is acknowledged without admitting it`() {
+        SlackSubsystemHarness(dir).use { slack ->
+            val ack =
+                slack.publishFileShare(
+                    "D300",
+                    "1700000022.000",
+                    "",
+                    "F_DM",
+                    user = "USIDEKICK",
+                    channelType = "im",
+                )
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertNull(slack.session("D300:1700000022.000"))
+            assertEquals(emptyList(), slack.enqueued)
+        }
+    }
+
+    @Test
+    fun `root file share displayed as a bot is acknowledged without admitting it`() {
+        SlackSubsystemHarness(dir).use { slack ->
+            val ack =
+                slack.publishRawEvent(
+                    """{"type":"message","subtype":"file_share","channel":"D300","channel_type":"im",""" +
+                        """"ts":"1700000022.000","user":"U_ALICE","display_as_bot":true,"text":"A file",""" +
+                        """"files":[{"id":"F_DM","name":"note.txt","url_private_download":"https://files.slack.com/F_DM"}]}"""
+                )
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertNull(slack.session("D300:1700000022.000"))
+            assertEquals(emptyList(), slack.enqueued)
+        }
+    }
+
+    private fun assertAssistantDm(
+        slack: SlackSubsystemHarness,
+        channel: String,
+        ts: String,
+        threadTs: String?,
+        replyThread: String,
+    ) {
+        val rawId = ChatConversationId(channel, threadTs)
+        val uid = "$channel:$replyThread"
+        val project = assertNotNull(slack.project(channel))
+        assertEquals(ProjectType.DM, project.type)
+        assertEquals(project.id, assertNotNull(slack.session(uid)).projectId)
+        assertEquals(setOf(uid), slack.subscribedUids(channel, replyThread))
+        assertEquals("u_alice@example.com", slack.user("U_ALICE")?.email)
+        val batch = slack.dispatched.single()
+        assertEquals(ConversationId(channel, replyThread), batch.conversationId)
+        assertEquals(rawId, batch.chatConversationId)
+        val message = batch.messages.single()
+        assertEquals(ts, message.id)
+        assertEquals(IncomingMessageType.ASSISTANT_MESSAGE, message.type)
+        assertEquals(MessageAuthor("U_ALICE", "User U_ALICE"), message.sender)
+        assertEquals(
+            listOf(Triple(channel, replyThread, "Answer")),
+            slack.slack.replies.map { Triple(it.channel, it.threadTs, it.text) },
+        )
+    }
 
     @Test
     fun `root channel mention creates project, session, subscription, author, and routes to queue`() {

@@ -120,6 +120,88 @@ class SlackSessionConsumerTest {
     }
 
     @Test
+    fun `DM thread replies steer and continue the root session`() {
+        val turns = ControlledTurns()
+        SlackSubsystemHarness(dir) { _, _, chat, inbox -> turns.run(chat, inbox) }
+            .use { slack ->
+                val dm = "D110"
+                val root = "1700000110.000"
+                val clarification = "1700000110.001"
+                val lateFirst = "1700000110.003"
+                val lateSecond = "1700000110.002"
+                slack.publishMessage(dm, root, "Start the work", channelType = "im")
+                val first = turns.next()
+
+                val steeringAck =
+                    slack.publishAssistantMessage(dm, root, clarification, "Clarification")
+                slack.awaitFifo()
+                val steered = first.drainIds()
+                val nextAck = slack.publishAssistantMessage(dm, root, lateFirst, "Next request")
+                val detailsAck = slack.publishAssistantMessage(dm, root, lateSecond, "More details")
+                slack.awaitFifo()
+                first.reply("First answer")
+                turns.next().reply("Next answer")
+                slack.awaitQueueIdle()
+
+                assertEquals(
+                    listOf(200, 200, 200),
+                    listOf(steeringAck, nextAck, detailsAck).map { it.statusCode },
+                )
+                assertEquals(setOf("$dm:$root"), slack.subscribedUids(dm, root))
+                assertEquals(listOf(clarification), steered)
+                assertEquals(
+                    listOf(
+                        ConversationId(dm, root) to listOf(root),
+                        ConversationId(dm, root) to listOf(lateFirst, lateSecond),
+                    ),
+                    slack.dispatched.map { it.conversationId to it.messages.map { msg -> msg.id } },
+                )
+                assertEquals(
+                    listOf(Triple(dm, root, "First answer"), Triple(dm, root, "Next answer")),
+                    slack.slack.replies.map { Triple(it.channel, it.threadTs, it.text) },
+                )
+            }
+    }
+
+    @Test
+    fun `second DM root replies independently while the first root is running`() {
+        val turns = ControlledTurns()
+        SlackSubsystemHarness(dir) { _, _, chat, inbox -> turns.run(chat, inbox) }
+            .use { slack ->
+                val dm = "D110"
+                val firstRoot = "1700000110.000"
+                val secondRoot = "1700000111.000"
+                slack.publishMessage(dm, firstRoot, "First request", channelType = "im")
+                val first = turns.next()
+
+                val ack = slack.publishMessage(dm, secondRoot, "Second request", channelType = "im")
+                turns.next().reply("Second answer")
+                val repliesWhileFirstRunning = slack.slack.replies.map { it.threadTs }
+                val steered = first.drainIds()
+                first.reply("First answer")
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertEquals(emptyList(), steered)
+                assertEquals(listOf(secondRoot), repliesWhileFirstRunning)
+                assertEquals(
+                    listOf(
+                        ConversationId(dm, firstRoot) to listOf(firstRoot),
+                        ConversationId(dm, secondRoot) to listOf(secondRoot),
+                    ),
+                    slack.dispatched.map { it.conversationId to it.messages.map { msg -> msg.id } },
+                )
+                assertEquals(
+                    listOf(
+                        Triple(dm, secondRoot, "Second answer"),
+                        Triple(dm, firstRoot, "First answer"),
+                    ),
+                    slack.slack.replies.map { Triple(it.channel, it.threadTs, it.text) },
+                )
+            }
+    }
+
+    @Test
     fun `steering preserves enqueue order when Slack delivers a root mention between thread replies`() {
         val turns = ControlledTurns()
         SlackSubsystemHarness(dir) { _, _, chat, inbox -> turns.run(chat, inbox) }

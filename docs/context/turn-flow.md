@@ -146,7 +146,7 @@ It returns:
 - `Result.Ignored`
 - `Result.ProjectDiscoveryFailed`
 
-Admission selects the session, handles live explicit-mention unsubscribe commands immediately outside queued work, discovers or loads the channel's Project, subscribes invited sessions, and records each accepted message's author before enqueueing. A root app mention creates a session from the message id. A thread message maps to the thread session. A direct assistant message maps to the direct-message session.
+Admission selects the session, handles live explicit-mention unsubscribe commands immediately outside queued work, discovers or loads the channel's Project, subscribes invited sessions, and records each accepted message's author before enqueueing. A Slack root mention or root DM creates a session from the message id. A Slack thread message maps to the session for its thread root.
 
 ### Session recording
 

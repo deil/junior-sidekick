@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick.usecases
 
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -90,8 +91,11 @@ class ReceiveChatMessageUsecase(
             IncomingMessageType.ASSISTANT_MESSAGE -> {
                 val threadId =
                     chatId.threadId
-                        ?: if (chatId.isDM) ""
-                        else error("A channel continuation requires a thread id")
+                        ?: when {
+                            !chatId.isDM -> error("A channel continuation requires a thread id")
+                            chatId.platform == ChatPlatform.SLACK -> message.id
+                            else -> ""
+                        }
                 Target(
                     conversationId = ConversationId(chatId.channelId, threadId),
                     subscriptionChatId = chatId.copy(threadId = threadId),

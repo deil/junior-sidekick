@@ -23,10 +23,12 @@ Sidekick maps Slack conversations as:
 ```text
 root channel message: ChatConversationId(channelId = channel, threadId = null)
 thread message:       ChatConversationId(channelId = channel, threadId = thread_ts)
-direct message:       ChatConversationId(channelId = D..., threadId = thread_ts when present)
+root direct message:  ChatConversationId(channelId = D..., threadId = null)
 ```
 
 Do not discard the Slack channel id for DMs. It is needed for reply delivery, session identity, logging, and state storage.
+
+For a root DM, Sidekick uses `ts` for the session and reply target while keeping the incoming `thread_ts` absent. Later replies use their `thread_ts` for the same session and reply target.
 
 ## Message identity
 
@@ -53,9 +55,9 @@ Event ownership:
 | Slack event | Sidekick trigger | When Slack emits it |
 | --- | --- | --- |
 | `app_mention` | `EXPLICIT_MENTION` | Emitted when a channel/thread message mentions Sidekick, including messages with uploaded or forwarded files. |
-| `message.*` | `PASSIVE_MESSAGE` | Emitted for ordinary channel/thread messages that do not mention Sidekick. |
-| `message:file_share` | `PASSIVE_MESSAGE` | Emitted for file-share messages that do not mention Sidekick. |
-| Slack assistant message | `ASSISTANT_MESSAGE` | Emitted for direct assistant-chat messages, including messages with files. |
+| `message.*` | `PASSIVE_MESSAGE` | Ordinary channel/thread messages that do not mention Sidekick. |
+| `message:file_share` | `PASSIVE_MESSAGE` or `EXPLICIT_MENTION` | Channel file shares use the explicit trigger if the text mentions Sidekick. |
+| `message.im` (including `file_share`) | `ASSISTANT_MESSAGE` | Generic handlers admit root DMs; Bolt's Assistant handlers own threaded DMs. |
 
 Duplicate cases seen in practice:
 

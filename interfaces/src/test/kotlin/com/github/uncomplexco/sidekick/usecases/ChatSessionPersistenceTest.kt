@@ -231,6 +231,74 @@ class ChatSessionPersistenceTest {
         assertEquals(listOf("First answer"), chat.replies)
     }
 
+    @Test
+    fun `a Slack DM root leaves the legacy channel-wide session and its history untouched`() =
+        runBlocking {
+            val fixture = Fixture(dir, ChatPlatform.SLACK)
+            val chat = StubChatAdapter(channels = mapOf("D123" to channelDetails))
+            val project = assertNotNull(fixture.projects.findOrDiscover("D123", chat))
+            val legacy = fixture.persistence.sessions.insert("D123:", project.id, Instant.EPOCH)
+            val legacySource = SubscriptionSource("slack:Thread", legacy.uid)
+            fixture.persistence.subscriptions.subscribe(legacy.uid, legacySource)
+            val legacyFolder =
+                Files.createDirectories(dir.resolve("state/slack/channels/D123/session"))
+            val messagesFile = legacyFolder.resolve("messages.jsonl")
+            val koogFile = legacyFolder.resolve("koog.jsonl")
+            val legacyTranscript = "Legacy transcript"
+            val legacyReply = "Legacy reply"
+            val messagesJson =
+                """{"id":"old","role":"USER","text":"$legacyTranscript","createdAtMs":1}""" + "\n"
+            val koogMessage: Message = Message.Assistant(legacyReply, ResponseMetaInfo.Empty)
+            val koogJson = Json.encodeToString(koogMessage) + "\n"
+            Files.writeString(messagesFile, messagesJson)
+            Files.writeString(koogFile, koogJson)
+            val model = QueuedPromptExecutor(Message.Assistant("Answer", ResponseMetaInfo.Empty))
+            val ingress = fixture.koogIngress(model)
+            val command =
+                incoming(
+                    ChatConversationId("D123"),
+                    IncomingMessage(
+                        "root",
+                        2,
+                        author,
+                        "New request",
+                        IncomingMessageType.ASSISTANT_MESSAGE,
+                    ),
+                    chat,
+                )
+
+            val result = withTimeout(10_000) { ingress.run(command) }
+
+            val rootSession = ConversationId("D123", "root")
+            assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(rootSession), result)
+            val committed = fixture.persistence.committedSessions()
+            assertEquals(listOf("D123:", "D123:root"), committed.map { it.uid })
+            assertEquals(legacy, committed.first())
+            val committedProjectId = assertNotNull(fixture.projects.getByUid("D123").id)
+            assertEquals(
+                listOf(committedProjectId, committedProjectId),
+                committed.map { it.projectId },
+            )
+            assertEquals(
+                setOf("D123:root"),
+                fixture.persistence.subscriptions.findSessionUids(
+                    SubscriptionSource("slack:Thread", "D123:root")
+                ),
+            )
+            assertEquals(
+                setOf(legacy.uid),
+                fixture.persistence.subscriptions.findSessionUids(legacySource),
+            )
+            assertEquals(messagesJson, Files.readString(messagesFile))
+            assertEquals(koogJson, Files.readString(koogFile))
+            assertEquals(listOf("root"), fixture.userMessageIds(rootSession))
+            assertEquals(listOf("Answer"), chat.replies)
+            val promptMessages = model.prompts.single().messages
+            assertContains(promptMessages.last().textContent(), "New request")
+            assertFalse(promptMessages.any { legacyTranscript in it.textContent() })
+            assertFalse(promptMessages.any { legacyReply in it.textContent() })
+        }
+
     @ParameterizedTest(name = "{0} uninvited passive input")
     @EnumSource(ChatPlatform::class)
     fun `ignored chat input leaves no committed session`(platform: ChatPlatform) = runBlocking {
@@ -909,13 +977,13 @@ class ChatSessionPersistenceTest {
                     "state/discord/channels/dm-channel/session",
                 ),
                 Arguments.of(
-                    "Slack DM",
+                    "Slack DM root",
                     ChatConversationId("D123"),
                     IncomingMessageType.ASSISTANT_MESSAGE,
                     "D123",
-                    "D123:",
-                    SubscriptionSource("slack:Thread", "D123:"),
-                    "state/slack/channels/D123/session",
+                    "D123:message",
+                    SubscriptionSource("slack:Thread", "D123:message"),
+                    "state/slack/channels/D123/threads/message",
                 ),
                 Arguments.of(
                     "Slack assistant DM thread",

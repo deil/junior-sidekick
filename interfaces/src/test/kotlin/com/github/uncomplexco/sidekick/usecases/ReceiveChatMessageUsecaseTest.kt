@@ -342,7 +342,7 @@ class ReceiveChatMessageUsecaseTest {
             // Arrange
             val harness = Harness(dir)
             val dm = ChatConversationId("D123")
-            val source = SubscriptionSource("slack:Thread", "D123:")
+            val source = SubscriptionSource("slack:Thread", "D123:m1")
             val chat =
                 StubChatAdapter(
                     channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
@@ -365,35 +365,39 @@ class ReceiveChatMessageUsecaseTest {
 
             // Assert
             assertEquals(
-                ReceiveChatMessageUsecase.Result.Enqueued(ConversationId("D123", "")),
+                ReceiveChatMessageUsecase.Result.Enqueued(ConversationId("D123", "m1")),
                 result,
             )
-            assertEquals(setOf("D123:"), harness.chatSessions.subscriptions.findSessionUids(source))
+            assertEquals(
+                setOf("D123:m1"),
+                harness.chatSessions.subscriptions.findSessionUids(source),
+            )
             assertEquals(listOf("Answer"), chat.replies)
         }
 
     @Test
-    fun `unthreaded assistant DM inputs share steering and the next turn replies through its first input`() =
+    fun `assistant DM root and thread replies are persisted across steering and the next turn`() =
         runBlocking {
             // Arrange
             val started = CompletableDeferred<Unit>()
             val allowDrain = CompletableDeferred<Unit>()
-            val activeIds = CompletableDeferred<List<String>>()
+            val drained = CompletableDeferred<Unit>()
             val finishFirst = CompletableDeferred<Unit>()
-            val nextIds = CompletableDeferred<List<String>>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val finishSecond = CompletableDeferred<Unit>()
             val turns =
                 listOf(
                         AgentTurnExecutor { _, _, steering ->
                             started.complete(Unit)
                             allowDrain.await()
-                            activeIds.complete(
-                                checkNotNull(steering.drain()).messages.map { it.id }
-                            )
+                            steering.drain()
+                            drained.complete(Unit)
                             finishFirst.await()
                             completed("First answer")
                         },
-                        AgentTurnExecutor { turn, _, _ ->
-                            nextIds.complete(turn.messages.map { it.id })
+                        AgentTurnExecutor { _, _, _ ->
+                            secondStarted.complete(Unit)
+                            finishSecond.await()
                             completed("Next answer")
                         },
                     )
@@ -401,58 +405,79 @@ class ReceiveChatMessageUsecaseTest {
             val harness =
                 Harness(dir) { turn, chat, steer -> turns.next().execute(turn, chat, steer) }
             val dm = ChatConversationId("D123")
-            val first =
+            val thread = ChatConversationId("D123", "m1")
+            val session = ConversationId("D123", "m1")
+            val firstChat =
                 StubChatAdapter(
                     channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
                 )
-            val clarification = StubChatAdapter()
-            val nextFirst = StubChatAdapter()
-            val nextSecond = StubChatAdapter()
+            val clarificationChat = StubChatAdapter()
+            val nextChat = StubChatAdapter()
+            val detailsChat = StubChatAdapter()
 
-            suspend fun receive(id: String, text: String, chat: ChatPlatformAdapter) =
+            suspend fun receive(
+                chatId: ChatConversationId,
+                id: String,
+                text: String,
+                chat: ChatPlatformAdapter,
+            ) =
                 harness.usecase.execute(
                     ReceiveChatMessageUsecase.Command(
-                        dm,
+                        chatId,
                         message(id, text, IncomingMessageType.ASSISTANT_MESSAGE),
                         chat,
                     )
                 )
 
+            fun committedUserReplies() =
+                harness.store
+                    .load(session)
+                    .messages
+                    .filter { it.role == SessionMessageRole.USER }
+                    .associate { it.id to it.replied }
+
             withTimeout(10_000) {
-                val initial = receive("m1", "Start the work", first)
+                val initial = receive(dm, "m1", "Start the work", firstChat)
                 started.await()
 
                 // Act
-                val steered = receive("m2", "One clarification", clarification)
-                allowDrain.complete(Unit)
-                val active = activeIds.await()
-                val lateFirst = receive("m3", "Next request", nextFirst)
-                val lateSecond = receive("m4", "More details", nextSecond)
-                finishFirst.complete(Unit)
+                val clarification = receive(thread, "m2", "One clarification", clarificationChat)
+                val later: ReceiveChatMessageUsecase.Result
+                val details: ReceiveChatMessageUsecase.Result
+                val beforeSecondAnswer: Map<String, Boolean?>
+                try {
+                    allowDrain.complete(Unit)
+                    drained.await()
+                    later = receive(thread, "m3", "Next request", nextChat)
+                    details = receive(thread, "m4", "More details", detailsChat)
+                    finishFirst.complete(Unit)
+                    secondStarted.await()
+                    beforeSecondAnswer = committedUserReplies()
+                } finally {
+                    allowDrain.complete(Unit)
+                    finishFirst.complete(Unit)
+                    finishSecond.complete(Unit)
+                }
                 harness.joinTurns()
 
                 // Assert
-                val session = ConversationId("D123", "")
                 val enqueued = ReceiveChatMessageUsecase.Result.Enqueued(session)
                 assertEquals(
                     listOf(enqueued, enqueued, enqueued, enqueued),
-                    listOf(initial, steered, lateFirst, lateSecond),
+                    listOf(initial, clarification, later, details),
                 )
-                assertEquals(listOf("m1", "m2"), active)
-                assertEquals(listOf("m3", "m4"), nextIds.await())
-                assertEquals(listOf("First answer"), first.replies)
-                assertEquals(emptyList(), clarification.replies)
-                assertEquals(listOf("Next answer"), nextFirst.replies)
-                assertEquals(emptyList(), nextSecond.replies)
                 assertEquals(
-                    setOf("m1", "m2", "m3", "m4"),
-                    harness.store
-                        .load(session)
-                        .messages
-                        .filter { it.role == SessionMessageRole.USER && it.replied == true }
-                        .map { it.id }
-                        .toSet(),
+                    mapOf("m1" to true, "m2" to true, "m3" to null, "m4" to null),
+                    beforeSecondAnswer,
                 )
+                assertEquals(
+                    mapOf("m1" to true, "m2" to true, "m3" to true, "m4" to true),
+                    committedUserReplies(),
+                )
+                assertEquals(listOf("First answer"), firstChat.replies)
+                assertEquals(emptyList(), clarificationChat.replies)
+                assertEquals(listOf("Next answer"), nextChat.replies)
+                assertEquals(emptyList(), detailsChat.replies)
             }
         }
 
@@ -681,7 +706,7 @@ class ReceiveChatMessageUsecaseTest {
             // Assert
             assertEquals(emptyList(), rootChat.historyRequests)
             assertEquals(listOf(ConversationId("C123", "t1")), threadChat.historyRequests)
-            assertEquals(listOf(ConversationId("D123", "")), dmChat.historyRequests)
+            assertEquals(listOf(ConversationId("D123", "dm1")), dmChat.historyRequests)
             assertEquals(emptyList(), passiveChat.historyRequests)
         }
 

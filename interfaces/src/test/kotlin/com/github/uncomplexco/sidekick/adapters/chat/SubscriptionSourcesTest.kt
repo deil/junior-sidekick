@@ -89,25 +89,25 @@ class SubscriptionSourcesTest {
         }
 
     @Test
-    fun `unthreaded Slack assistant messages share a source distinct from assistant threads`() =
+    fun `Slack assistant roots get distinct sources`() =
         subscriptionTest(ChatPlatform.SLACK, ChannelVisibility.DIRECT_MESSAGE) {
             val dm = ChatConversationId("D123")
-            val thread = dm.copy(threadId = "1700000000.000001")
 
             val first =
                 receiveEnqueued(dm, "1700000000.000001", IncomingMessageType.ASSISTANT_MESSAGE)
             val second =
                 receiveEnqueued(dm, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
-            val threaded =
-                receiveEnqueued(thread, "1700000000.000002", IncomingMessageType.ASSISTANT_MESSAGE)
 
-            assertEquals(ConversationId("D123", ""), first)
-            assertEquals(first, second)
-            assertEquals(ConversationId("D123", "1700000000.000001"), threaded)
-            assertEquals(setOf("D123:"), uids("slack:Thread", "D123:"))
+            assertEquals(ConversationId("D123", "1700000000.000001"), first)
+            assertEquals(ConversationId("D123", "1700000000.000002"), second)
+            assertEquals(emptySet(), uids("slack:Thread", "D123:"))
             assertEquals(
                 setOf("D123:1700000000.000001"),
                 uids("slack:Thread", "D123:1700000000.000001"),
+            )
+            assertEquals(
+                setOf("D123:1700000000.000002"),
+                uids("slack:Thread", "D123:1700000000.000002"),
             )
         }
 

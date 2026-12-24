@@ -12,9 +12,9 @@ Sidekick is triggered from Slack through three user-visible paths:
 
 Slack can deliver more than one event for the same user message. A channel mention may arrive as both `app_mention` and `message.channels`. Sidekick treats Slack `channel + ts` as the message identity and deduplicates before dispatching to use cases.
 
-App mentions are always explicit turns. Plain message events are only allowed through when they are not Sidekick's own message and do not contain a Sidekick mention, because mentions are handled through the `app_mention` path.
+App mentions are always explicit turns. Sidekick ignores its own plain message events and leaves channel mentions to the `app_mention` path. A DM can contain a Sidekick mention and still arrive as an assistant message.
 
-The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter` and submits them to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen at ingress before enqueueing. The queue groups admitted messages by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; remaining input after the last steering drain forms the next turn.
+The Slack adapter maps Slack events into `ChatConversationId`, `IncomingMessage`, and `ChatPlatformAdapter` and submits them to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen at ingress before enqueueing. The queue groups admitted messages by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; remaining input after the last steering drain forms the next turn.
 
 Pending messages retain their existing SQLite batch keys and serialization. A legacy key becomes drainable when admitted input supplies its chat context. Enqueue order across those keys follows the SQLite row IDs. Startup does not replay pending rows.
 
@@ -36,13 +36,13 @@ Slack event
   |
   +-- app_mention --------------------> trigger=EXPLICIT_MENTION
   |
-  +-- message.*, contains Sidekick ----> ignored here; app_mention owns it
+  +-- channel message mentions Sidekick -> ignored here; app_mention owns it
   |
   +-- message.*, bot's own message ----> ignored
   |
   +-- message.*, channel/thread -------> trigger=PASSIVE_MESSAGE
   |
-  +-- Slack assistant chat ------------> trigger=ASSISTANT_MESSAGE
+  +-- DM root or Assistant thread -----> trigger=ASSISTANT_MESSAGE
   |
   +-- ReceiveChatMessageUsecase -------> Enqueued, Unsubscribed, Ignored, or ProjectDiscoveryFailed
 ```
@@ -55,21 +55,13 @@ Thread-scoped Slack events map to the Slack thread session:
 ConversationId(channelId, threadTs)
 ```
 
-Root channel app mentions and root channel messages start a new Sidekick session keyed by the root message itself:
+Root channel mentions and root DMs start a new Sidekick session keyed by the root message itself:
 
 ```text
 ConversationId(channelId, messageTs)
 ```
 
-That distinction matters. A root app mention has no prior thread context; Sidekick's reply creates the Slack thread. A thread event can have existing human history, so Sidekick can bootstrap local state from Slack.
-
-Direct messages use the Slack DM channel as the session:
-
-```text
-ConversationId(dmChannelId, "")
-```
-
-Unthreaded Slack assistant messages in the same DM share this session. When one starts a turn, its own `ts` supplies the Slack reply-thread target.
+A root event has no `thread_ts`; Sidekick's reply creates the Slack thread. A thread event can have existing human history, so Sidekick can bootstrap local state from Slack. Each root DM (text or file, with or without a mention) gets its own session. Replies in that thread continue the same session. Legacy channel-wide DM sessions (`D…:`) and their history stay where they are; new roots do not load that history.
 
 ```text
 Root channel mention
@@ -82,10 +74,15 @@ Thread message or thread mention
   State:  ConversationId(C123, T1)
   Reply:  posted with thread_ts=T1
 
-Direct message
+Root direct message
   Slack:  channel=D123, ts=M3, thread_ts=null
-  State:  ConversationId(D123, "")
-  Reply:  posted to D123
+  State:  ConversationId(D123, M3)
+  Reply:  posted to D123 with thread_ts=M3
+
+Reply in that DM thread
+  Slack:  channel=D123, ts=M4, thread_ts=M3
+  State:  ConversationId(D123, M3)
+  Reply:  posted to D123 with thread_ts=M3
 ```
 
 ## History ownership
@@ -98,7 +95,7 @@ The seeding rule is:
 Seed from Slack only when the incoming batch allows seeding, local session history is empty, and the incoming conversation is thread-scoped.
 ```
 
-In practice, the adapter passes a history loader on every interaction, but the loader returns Slack history only when Slack provides a `thread_ts`. `TurnCoordinator` decides whether the batch may seed history from the raw `ChatConversationId` and message types; `SessionManager` decides whether local history is empty before calling the loader.
+`TurnCoordinator` allows seeding for thread invitations and assistant messages. `SessionManager` calls the history loader only when local history is empty. The Slack loader fetches history only when the incoming Slack event supplied a `thread_ts`, so a root DM never fetches Slack history.
 
 This keeps the model stable:
 
@@ -157,7 +154,7 @@ Incoming user messages and assistant replies are both persisted. Assistant repli
 
 ## Gotchas
 
-Root channel app mentions should not seed history. There is no Slack thread yet; the root message starts the Sidekick session.
+Root channel mentions and root DMs do not seed Slack history. The root message starts the Sidekick session.
 
 Thread app mentions, direct-message thread messages, and assistant thread messages seed if local history is empty. Passive channel thread messages do not seed; they only continue an existing local Sidekick session.
 

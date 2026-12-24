@@ -195,43 +195,49 @@ internal class SlackAppFactory {
 
         app.event(MessageEvent::class.java) { payload, ctx ->
             val event = payload.event
+            val isDm = event.channelType == "im"
+            if (
+                isDm &&
+                    (event.threadTs != null ||
+                        event.botId != null ||
+                        !isHumanDmSender(event.user, ctx.botUserId))
+            ) {
+                return@event ctx.ack()
+            }
+
             if (
                 !event.text.isNullOrBlank() &&
                     !isBotsOwnMessage(event.botId, ctx) &&
-                    !containsMention(
-                        event.text,
-                        ctx.botUserId,
-                    ) &&
+                    (isDm || !containsMention(event.text, ctx.botUserId)) &&
                     eventDeduper.put(event.channel, event.ts)
             ) {
-                if (event.channelType != "im") {
-                    eventExecutor.submit {
-                        val slackApiClient = slackLookups.forClient { ctx.client() }
-                        val responseThreadTs = event.threadTs ?: event.ts
-                        receiveChatMessage.execute(
-                            ReceiveChatMessageUsecase.Command(
-                                event.toConversationId(),
-                                IncomingMessage(
-                                    id = event.ts,
-                                    createdAtMs = slackTsToMillis(event.ts),
-                                    sender = toMessageAuthor(event.user, slackApiClient),
-                                    text = event.text.trim(),
-                                    type = IncomingMessageType.PASSIVE_MESSAGE,
-                                    files = incomingChatFiles(event.files, event.attachments),
-                                ),
-                                slackChatPlatformAdapter(
-                                    ctx = ctx,
-                                    threadId =
-                                        ChatThreadId(responseThreadTs, event.threadTs != null),
-                                    currentMessageTs = event.ts,
-                                    fileIngestor = slackFileIngestor,
-                                    scope = scope,
-                                    slackApiClient = slackApiClient,
-                                    renderer = renderer,
-                                ),
-                            )
+                eventExecutor.submit {
+                    val slackApiClient = slackLookups.forClient { ctx.client() }
+                    val responseThreadTs = event.threadTs ?: event.ts
+                    receiveChatMessage.execute(
+                        ReceiveChatMessageUsecase.Command(
+                            event.toConversationId(),
+                            IncomingMessage(
+                                id = event.ts,
+                                createdAtMs = slackTsToMillis(event.ts),
+                                sender = toMessageAuthor(event.user, slackApiClient),
+                                text = event.text.trim(),
+                                type =
+                                    if (isDm) IncomingMessageType.ASSISTANT_MESSAGE
+                                    else IncomingMessageType.PASSIVE_MESSAGE,
+                                files = incomingChatFiles(event.files, event.attachments),
+                            ),
+                            slackChatPlatformAdapter(
+                                ctx = ctx,
+                                threadId = ChatThreadId(responseThreadTs, event.threadTs != null),
+                                currentMessageTs = event.ts,
+                                fileIngestor = slackFileIngestor,
+                                scope = scope,
+                                slackApiClient = slackApiClient,
+                                renderer = renderer,
+                            ),
                         )
-                    }
+                    )
                 }
             }
 
@@ -240,47 +246,50 @@ internal class SlackAppFactory {
 
         app.event(MessageFileShareEvent::class.java) { payload, ctx ->
             val event = payload.event
+            val isDm = event.channelType == "im"
+            if (
+                isDm &&
+                    (event.threadTs != null ||
+                        event.displayAsBot == true ||
+                        !isHumanDmSender(event.user, ctx.botUserId))
+            ) {
+                return@event ctx.ack()
+            }
+
             Loggers.SLACK.debug("MessageFileShareEvent in ${event.channel}")
             val files = incomingChatFiles(event.files, event.attachments)
             if (eventDeduper.put(event.channel, event.ts)) {
-                if (event.channelType != "im") {
-                    eventExecutor.submit {
-                        val slackApiClient = slackLookups.forClient { ctx.client() }
-                        val responseThreadTs = event.threadTs ?: event.ts
-                        receiveChatMessage.execute(
-                            ReceiveChatMessageUsecase.Command(
-                                event.toConversationId(),
-                                IncomingMessage(
-                                    id = event.ts,
-                                    createdAtMs = slackTsToMillis(event.ts),
-                                    sender = toMessageAuthor(event.user, slackApiClient),
-                                    text = event.text.orEmpty().trim(),
-                                    type =
-                                        if (
-                                            containsMention(
-                                                event.text,
-                                                ctx.botUserId,
-                                            )
-                                        ) {
+                eventExecutor.submit {
+                    val slackApiClient = slackLookups.forClient { ctx.client() }
+                    val responseThreadTs = event.threadTs ?: event.ts
+                    receiveChatMessage.execute(
+                        ReceiveChatMessageUsecase.Command(
+                            event.toConversationId(),
+                            IncomingMessage(
+                                id = event.ts,
+                                createdAtMs = slackTsToMillis(event.ts),
+                                sender = toMessageAuthor(event.user, slackApiClient),
+                                text = event.text.orEmpty().trim(),
+                                type =
+                                    when {
+                                        isDm -> IncomingMessageType.ASSISTANT_MESSAGE
+                                        containsMention(event.text, ctx.botUserId) ->
                                             IncomingMessageType.EXPLICIT_MENTION
-                                        } else {
-                                            IncomingMessageType.PASSIVE_MESSAGE
-                                        },
-                                    files = files,
-                                ),
-                                slackChatPlatformAdapter(
-                                    ctx = ctx,
-                                    threadId =
-                                        ChatThreadId(responseThreadTs, event.threadTs != null),
-                                    currentMessageTs = event.ts,
-                                    fileIngestor = slackFileIngestor,
-                                    scope = scope,
-                                    slackApiClient = slackApiClient,
-                                    renderer = renderer,
-                                ),
-                            )
+                                        else -> IncomingMessageType.PASSIVE_MESSAGE
+                                    },
+                                files = files,
+                            ),
+                            slackChatPlatformAdapter(
+                                ctx = ctx,
+                                threadId = ChatThreadId(responseThreadTs, event.threadTs != null),
+                                currentMessageTs = event.ts,
+                                fileIngestor = slackFileIngestor,
+                                scope = scope,
+                                slackApiClient = slackApiClient,
+                                renderer = renderer,
+                            ),
                         )
-                    }
+                    )
                 }
             }
 
@@ -290,6 +299,9 @@ internal class SlackAppFactory {
         return app
     }
 }
+
+private fun isHumanDmSender(user: String?, botUserId: String): Boolean =
+    !user.isNullOrBlank() && user != botUserId
 
 internal fun appHomeView(agentConfig: AgentConfig): View =
     View.builder().type("home").blocks(descriptionMarkdownBlocks(agentConfig)).build()
