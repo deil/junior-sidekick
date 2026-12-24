@@ -76,7 +76,9 @@ Runs receive normal system instructions, configured model behavior, project cont
 
 Automated turns are headless: `Todo` updates stay in memory without publishing progress lists. Final answers and normal Turn failures post as root channel messages through the Chat adapter.
 
-There is no dedicated run-history store, job-specific timeout, or run-status API. Normal Turn execution limits and Session state apply. Scheduled execution does not pass through incoming-message channel metadata refresh.
+Automation run history tracks when each run starts and finishes. Conversation history belongs to each run's isolated session. A recorded finish means execution ended, whether it succeeded, failed, or was cancelled.
+
+Automated runs follow normal turn limits and session behavior. There is no run-status API. Scheduled runs skip the channel metadata refresh used for incoming messages.
 
 ## Runtime flow
 
