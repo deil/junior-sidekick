@@ -23,8 +23,9 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
-        val output = SlackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
-        val withoutThread = SlackTurnOutput(api.client, CHANNEL, null, scope)
+        val slack = slackPlatformForOutputTests(api.client, scope)
+        val output = SlackTurnOutput(slack, CHANNEL, ChatThreadId(THREAD, true))
+        val withoutThread = SlackTurnOutput(slack, CHANNEL, null)
 
         // Act
         output.begin()
@@ -44,7 +45,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -81,7 +82,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -113,7 +114,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -145,7 +146,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -176,7 +177,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
-        val output = SlackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
+        val output = slackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
         output.begin()
         output.progress()
         runCurrent()
@@ -203,7 +204,7 @@ class SlackTurnOutputActivityTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
         scope.close()
-        val output = SlackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
+        val output = slackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
 
         // Act
         output.begin()
@@ -222,7 +223,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),

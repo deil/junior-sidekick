@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
@@ -32,7 +33,6 @@ class SlackThreadHistoryTest {
     private val conversationId = ConversationId("C123", "100.000001")
 
     init {
-        `when`(ctx.client()).thenReturn(client)
         `when`(ctx.botUserId).thenReturn("USIDEKICK")
         `when`(ctx.botId).thenReturn("BSIDEKICK")
         runBlocking {
@@ -198,9 +198,8 @@ class SlackThreadHistoryTest {
 
     private suspend fun loadHistory() =
         loadThreadHistory(
-            ctx,
-            "100.000001",
-            "100.000002",
+            client,
+            ctx.messageRoute(ChatConversationId("C123", "100.000001"), "100.000002"),
             conversationId,
             fileIngestor,
             SlackApiClientImpl().forClient { client },

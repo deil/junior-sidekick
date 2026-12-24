@@ -1,5 +1,7 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.slack.api.RequestConfigurator
 import com.slack.api.methods.MethodsClient
 import com.slack.api.methods.request.agents.sessions.AgentsSessionsSetStatusRequest
@@ -21,15 +23,30 @@ import com.slack.api.methods.response.users.UsersInfoResponse
 import com.slack.api.methods.response.views.ViewsPublishResponse
 import com.slack.api.model.Conversation
 import com.slack.api.model.User
+import java.io.IOException
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
+import org.mockito.Mockito.mock
+
+internal fun slackPlatformForOutputTests(client: MethodsClient, scope: SidekickCoroutineScope) =
+    SlackPlatformService(client, SlackApiClientImpl(), mock(SlackFileIngestor::class.java), scope)
+
+internal fun slackTurnOutput(
+    client: MethodsClient,
+    channelId: String,
+    threadId: ChatThreadId?,
+    scope: SidekickCoroutineScope,
+) = SlackTurnOutput(slackPlatformForOutputTests(client, scope), channelId, threadId)
 
 /** Slack API edge double. Processing expires after an hour; replies do not clear it. */
 internal class SlackActivityApi(private val now: () -> Long) {
     private val statuses = mutableMapOf<Pair<String, String>, Activity>()
     private val statusCalls = mutableListOf<StatusCall>()
+    private val attemptedPosts = mutableListOf<ChatPostMessageRequest>()
+    private val attemptedEdits = mutableListOf<ChatUpdateRequest>()
     private val postedMessages = mutableListOf<ChatPostMessageRequest>()
     private val updatedMessages = mutableListOf<ChatUpdateRequest>()
+    private val messages = mutableMapOf<Pair<String, String>, String?>()
     private val channelRequests = mutableListOf<String>()
     private val userRequests = mutableListOf<String>()
     private val threadReplyRequests = mutableListOf<Pair<String, String>>()
@@ -39,6 +56,12 @@ internal class SlackActivityApi(private val now: () -> Long) {
 
     val replies: List<ChatPostMessageRequest>
         @Synchronized get() = postedMessages.toList()
+
+    val postAttempts: List<ChatPostMessageRequest>
+        @Synchronized get() = attemptedPosts.toList()
+
+    val editAttempts: List<ChatUpdateRequest>
+        @Synchronized get() = attemptedEdits.toList()
 
     val calls: List<StatusCall>
         @Synchronized get() = statusCalls.toList()
@@ -88,8 +111,8 @@ internal class SlackActivityApi(private val now: () -> Long) {
     @Volatile var failReplies = false
     var rejectPosts = false
     var rejectEdits = false
-    var postError: java.io.IOException? = null
-    var editError: java.io.IOException? = null
+    var postError: IOException? = null
+    var editError: IOException? = null
     val replied = CompletableDeferred<Unit>()
     val cleared = CompletableDeferred<Unit>()
     val viewPublished = CompletableDeferred<Unit>()
@@ -97,6 +120,10 @@ internal class SlackActivityApi(private val now: () -> Long) {
     @Synchronized
     fun visibleStatus(channel: String, thread: String): String? =
         statuses[channel to thread]?.takeIf { now() < it.expiresAt }?.text
+
+    @Synchronized
+    fun visibleMessages(channel: String): Map<String, String?> =
+        messages.filterKeys { it.first == channel }.mapKeys { it.key.second }
 
     @Suppress("UNCHECKED_CAST")
     val client =
@@ -171,8 +198,6 @@ internal class SlackActivityApi(private val now: () -> Long) {
                 "reactionsAdd" -> ReactionsAddResponse().also { it.isOk = true }
                 "reactionsRemove" -> ReactionsRemoveResponse().also { it.isOk = true }
                 "chatPostMessage" -> {
-                    postError?.let { throw it }
-                    check(!failReplies) { "Reply failed" }
                     val configure =
                         args!![0]
                             as
@@ -180,25 +205,13 @@ internal class SlackActivityApi(private val now: () -> Long) {
                                 ChatPostMessageRequest.ChatPostMessageRequestBuilder
                             >
                     val request = configure.configure(ChatPostMessageRequest.builder()).build()
-                    recordReply(request)
-                    replied.complete(Unit)
-                    ChatPostMessageResponse().also {
-                        it.isOk = !rejectPosts
-                        if (rejectPosts) it.error = "temporary_failure"
-                        it.ts = "${1700000000L + replies.size}.000"
-                    }
+                    post(request)
                 }
                 "chatUpdate" -> {
-                    editError?.let { throw it }
                     val configure =
                         args!![0] as RequestConfigurator<ChatUpdateRequest.ChatUpdateRequestBuilder>
                     val request = configure.configure(ChatUpdateRequest.builder()).build()
-                    recordEdit(request)
-                    ChatUpdateResponse().also {
-                        it.isOk = !rejectEdits
-                        if (rejectEdits) it.error = "temporary_failure"
-                        it.ts = request.ts
-                    }
+                    edit(request)
                 }
                 else -> error("Unexpected Slack API method: ${method.name}")
             }
@@ -225,13 +238,36 @@ internal class SlackActivityApi(private val now: () -> Long) {
     }
 
     @Synchronized
-    private fun recordEdit(request: ChatUpdateRequest) {
+    private fun edit(request: ChatUpdateRequest): ChatUpdateResponse {
+        attemptedEdits += request
+        editError?.let { throw it }
+        if (rejectEdits) return ChatUpdateResponse().apply { error = "temporary_failure" }
+        val key = request.channel to request.ts
+        if (key !in messages) return ChatUpdateResponse().apply { error = "message_not_found" }
+
         updatedMessages += request
+        messages[key] = request.text
+        return ChatUpdateResponse().apply {
+            isOk = true
+            ts = request.ts
+        }
     }
 
     @Synchronized
-    private fun recordReply(request: ChatPostMessageRequest) {
+    private fun post(request: ChatPostMessageRequest): ChatPostMessageResponse {
+        attemptedPosts += request
+        postError?.let { throw it }
+        check(!failReplies) { "Reply failed" }
+        if (rejectPosts) return ChatPostMessageResponse().apply { error = "temporary_failure" }
+
         postedMessages += request
+        val timestamp = "${1700000000L + postedMessages.size}.000"
+        messages[request.channel to timestamp] = request.text
+        replied.complete(Unit)
+        return ChatPostMessageResponse().apply {
+            isOk = true
+            ts = timestamp
+        }
     }
 
     @Synchronized

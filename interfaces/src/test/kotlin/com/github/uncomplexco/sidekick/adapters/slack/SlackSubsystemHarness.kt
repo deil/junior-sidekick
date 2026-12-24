@@ -137,22 +137,27 @@ internal class SlackSubsystemHarness(
 
     init {
         usernamesCache.clear()
+        val factory = SlackAppFactory()
+        val slackPlatform =
+            factory.slackPlatform(
+                appConfig,
+                fileIngestor,
+                scope,
+                SlackApiClientImpl(),
+                ChatUiRenderer(),
+            )
         app =
-            SlackAppFactory()
-                .slackApp(
-                    agentConfig = config,
-                    slackAdapterConfig = appConfig,
-                    sharedContext = SharedContext(),
-                    slackBotProfile = SlackBotProfile(),
-                    eventDeduper = HandledEventsDeduper(),
-                    receiveChatMessage = receiveChatMessage,
-                    slackFileIngestor = fileIngestor,
-                    scope = scope,
-                    incomingMessages = queue,
-                    slackLookups = SlackApiClientImpl(),
-                    renderer = ChatUiRenderer(),
-                    eventExecutor = eventExecutor,
-                )
+            factory.slackApp(
+                agentConfig = config,
+                slackAdapterConfig = appConfig,
+                sharedContext = SharedContext(),
+                slackBotProfile = SlackBotProfile(),
+                eventDeduper = HandledEventsDeduper(),
+                receiveChatMessage = receiveChatMessage,
+                incomingMessages = queue,
+                slack = slackPlatform,
+                eventExecutor = eventExecutor,
+            )
     }
 
     val enqueued: List<EnqueuedEntry>

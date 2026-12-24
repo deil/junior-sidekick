@@ -14,38 +14,21 @@ import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
-import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import java.util.LinkedHashSet
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import net.dv8tion.jda.api.EmbedBuilder
 import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.JDABuilder
-import net.dv8tion.jda.api.components.MessageTopLevelComponent
-import net.dv8tion.jda.api.components.utils.ComponentDeserializer
 import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
-import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
-import net.dv8tion.jda.api.entities.emoji.Emoji
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import net.dv8tion.jda.api.hooks.ListenerAdapter
 import net.dv8tion.jda.api.requests.GatewayIntent
-import net.dv8tion.jda.api.utils.FileUpload
-import net.dv8tion.jda.api.utils.data.DataArray
-import net.dv8tion.jda.api.utils.data.DataObject
-import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -54,8 +37,7 @@ import org.springframework.context.annotation.Configuration
 
 internal data class DiscordIncomingMessage(
     val id: String,
-    val channelId: String,
-    val threadId: String? = null,
+    val route: DiscordMessageRoute,
     val createdAtMs: Long,
     val authorId: String,
     val authorName: String,
@@ -101,12 +83,20 @@ internal fun discordMessageKind(
     }
 
 internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
-    val thread = channel as? ThreadChannel
-    val projectChannel = thread?.parentMessageChannel ?: channel
+    val sourceChannel = channel
+    val thread = sourceChannel as? ThreadChannel
+    val projectChannel = thread?.parentMessageChannel ?: sourceChannel
+    val needsStarterThread = isFromGuild && thread == null
     return DiscordIncomingMessage(
         id = message.id,
-        channelId = projectChannel.id,
-        threadId = thread?.id,
+        route =
+            DiscordMessageRoute(
+                sourceChannel = sourceChannel,
+                projectChannel = projectChannel,
+                threadId = thread?.id,
+                starterMessageId = message.id.takeIf { needsStarterThread },
+                startedThread = if (needsStarterThread) message.startedThread else null,
+            ),
         createdAtMs = message.timeCreated.toInstant().toEpochMilli(),
         authorId = author.id,
         authorName = author.globalName ?: author.name,
@@ -121,59 +111,23 @@ internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
 }
 
 internal class DiscordIngress(
-    private val fileIngestor: ChatFileIngestor,
-    private val scope: SidekickCoroutineScope,
-    private val renderer: ChatUiRenderer = ChatUiRenderer(),
+    private val platform: DiscordPlatformService,
     private val receive: suspend (ChatConversationId, IncomingMessage, ChatPlatformAdapter) -> Unit,
 ) {
     private val handledMessageIds = LinkedHashSet<String>()
 
-    suspend fun receive(
-        message: DiscordIncomingMessage,
-        botUsername: String,
-        send: suspend (String) -> DiscordSentMessage,
-    ) =
-        receive(
-            message = message,
-            botUsername = botUsername,
-            send = send,
-            updateReaction = { _, _, _ -> },
-            startTyping = { AutoCloseable {} },
-            loadChannelHistory = { _, _ ->
-                DiscordChannelHistoryPage(message.channelId, emptyList(), null)
-            },
-            loadThreadHistory = { threadId, _, _ ->
-                DiscordThreadHistoryPage(message.channelId, threadId, emptyList(), null)
-            },
-            upload = { error("File upload is not configured") },
-        )
-
-    suspend fun receive(
-        message: DiscordIncomingMessage,
-        botUsername: String,
-        send: suspend (String) -> DiscordSentMessage,
-        updateReaction: suspend (String, String, Boolean) -> Unit,
-        startTyping: () -> AutoCloseable,
-        loadChannelHistory: suspend (Int, String?) -> DiscordChannelHistoryPage,
-        loadThreadHistory: suspend (String, Int, String?) -> DiscordThreadHistoryPage,
-        upload: suspend (ReplyAttachment) -> DiscordSentMessage,
-        edit: suspend (String, String) -> Unit = { _, _ ->
-            error("Message editing is not configured")
-        },
-        sendCard: suspend (JsonObject) -> DiscordSentMessage = {
-            error("Card delivery is not configured")
-        },
-    ) {
+    suspend fun receive(message: DiscordIncomingMessage) {
         if (message.kind == DiscordMessageKind.IGNORED_GUILD_MESSAGE) return
         if (message.isBot || message.isWebhook || !admit(message.id)) return
         val text = message.text.trim()
         if (text.isEmpty() && message.files.isEmpty()) return
 
         val isDirect = message.kind == DiscordMessageKind.DIRECT_MESSAGE
+        val route = message.route
         receive(
             ChatConversationId(
-                channelId = message.channelId,
-                threadId = message.threadId,
+                channelId = route.projectChannel.id,
+                threadId = route.threadId,
                 platform = ChatPlatform.DISCORD,
                 kind =
                     when (message.kind) {
@@ -200,20 +154,8 @@ internal class DiscordIngress(
                             error("Ignored guild messages must not reach mapping")
                     },
             ),
-            DiscordChatPlatformAdapter(
-                scope,
-                botUsername,
-                updateReaction,
-                startTyping,
-                loadChannelHistory,
-                loadThreadHistory,
-                fileIngestor,
-                upload,
-                edit,
-                send,
-                renderer,
-                sendCard,
-                message.channelId,
+            platform.adapterFor(
+                route,
                 ChatChannelDetails(
                     visibility =
                         if (isDirect) ChannelVisibility.DIRECT_MESSAGE
@@ -280,157 +222,6 @@ class DiscordConfiguration {
         renderer: ChatUiRenderer,
     ): JDA {
         check(selectedChatPlatform == ChatPlatform.DISCORD)
-        val ingress =
-            DiscordIngress(
-                ChatFileIngestor(virtualPathsFactory, imageSummarizer),
-                scope,
-                renderer = renderer,
-                receive = { conversationId, message, chat ->
-                    incoming.execute(
-                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
-                    )
-                },
-            )
-        val listener =
-            object : ListenerAdapter() {
-                override fun onMessageReceived(event: MessageReceivedEvent) {
-                    var replyChannel: MessageChannel = event.channel
-                    val historyChannel: MessageChannel =
-                        (event.channel as? ThreadChannel)?.parentMessageChannel ?: event.channel
-                    var needsThread = event.isFromGuild && event.channel !is ThreadChannel
-                    val replyChannelMutex = Mutex()
-                    val resolveReplyChannel: suspend () -> MessageChannel = {
-                        replyChannelMutex.withLock {
-                            if (needsThread) {
-                                replyChannel =
-                                    withContext(Dispatchers.IO) {
-                                        event.message.startedThread
-                                            ?: event.message
-                                                .createThreadChannel(event.jda.selfUser.name)
-                                                .complete()
-                                    }
-                                needsThread = false
-                            }
-                            replyChannel
-                        }
-                    }
-                    val send: suspend (String) -> DiscordSentMessage = { text ->
-                        resolveReplyChannel().send(text)
-                    }
-                    val edit: suspend (String, String) -> Unit = { messageId, text ->
-                        val channel = resolveReplyChannel()
-                        withContext(Dispatchers.IO) {
-                            channel
-                                .editMessageById(messageId, text)
-                                .setAllowedMentions(emptyList())
-                                .complete()
-                        }
-                    }
-                    val upload: suspend (ReplyAttachment) -> DiscordSentMessage = { attachment ->
-                        val channel = resolveReplyChannel()
-                        val sent =
-                            withContext(Dispatchers.IO) {
-                                FileUpload.fromData(attachment.path.toFile(), attachment.name)
-                                    .use { file ->
-                                        channel
-                                            .sendFiles(file)
-                                            .setAllowedMentions(emptyList())
-                                            .complete()
-                                    }
-                            }
-                        DiscordSentMessage(sent.id, sent.timeCreated.toInstant().toEpochMilli())
-                    }
-                    val startTyping = {
-                        startDiscordTypingHeartbeat(
-                            scope = scope,
-                            sendTyping = {
-                                val channel = resolveReplyChannel()
-                                withContext(Dispatchers.IO) { channel.sendTyping().complete() }
-                            },
-                        )
-                    }
-                    val updateReaction: suspend (String, String, Boolean) -> Unit =
-                        { messageId, emoji, add ->
-                            withContext(Dispatchers.IO) {
-                                val reaction = Emoji.fromUnicode(emoji)
-                                if (add) {
-                                    event.channel.addReactionById(messageId, reaction).complete()
-                                } else {
-                                    event.channel.removeReactionById(messageId, reaction).complete()
-                                }
-                            }
-                        }
-                    val loadChannelHistory: suspend (Int, String?) -> DiscordChannelHistoryPage =
-                        { limit, cursor ->
-                            historyChannel.loadDiscordHistoryPage(historyChannel.id, limit, cursor)
-                        }
-                    val loadThreadHistory:
-                        suspend (String, Int, String?) -> DiscordThreadHistoryPage =
-                        { threadId, limit, cursor ->
-                            val thread =
-                                requireNotNull(event.jda.getThreadChannelById(threadId)) {
-                                    "Discord thread $threadId is not active or visible."
-                                }
-                            require(thread.parentChannel.id == historyChannel.id) {
-                                "Discord thread $threadId is not in channel ${historyChannel.id}."
-                            }
-                            thread.loadDiscordThreadHistory(historyChannel.id, limit, cursor)
-                        }
-                    scope.launch {
-                        runCatching {
-                                ingress.receive(
-                                    event.toIncomingMessage(),
-                                    event.jda.selfUser.id,
-                                    send,
-                                    updateReaction,
-                                    startTyping,
-                                    loadChannelHistory,
-                                    loadThreadHistory,
-                                    upload,
-                                    edit,
-                                    sendCard = { payload ->
-                                        val data =
-                                            MessageCreateBuilder()
-                                                .addEmbeds(
-                                                    payload.getValue("embeds").jsonArray.map {
-                                                        EmbedBuilder.fromData(
-                                                                DataObject.fromJson(it.toString())
-                                                            )
-                                                            .build()
-                                                    }
-                                                )
-                                                .addComponents(
-                                                    ComponentDeserializer(emptyList())
-                                                        .deserializeAs(
-                                                            MessageTopLevelComponent::class.java,
-                                                            DataArray.fromJson(
-                                                                payload
-                                                                    .getValue("components")
-                                                                    .toString()
-                                                            ),
-                                                        )
-                                                        .toList()
-                                                )
-                                                .build()
-                                        val channel = resolveReplyChannel()
-                                        val posted =
-                                            withContext(Dispatchers.IO) {
-                                                channel
-                                                    .sendMessage(data)
-                                                    .setAllowedMentions(emptyList())
-                                                    .complete()
-                                            }
-                                        DiscordSentMessage(
-                                            posted.id,
-                                            posted.timeCreated.toInstant().toEpochMilli(),
-                                        )
-                                    },
-                                )
-                            }
-                            .onFailure { log.error("Discord message handling failed", it) }
-                    }
-                }
-            }
         val jda =
             JDABuilder.createLight(
                     token,
@@ -440,57 +231,34 @@ class DiscordConfiguration {
                 )
                 .build()
                 .awaitReady()
-        agentConfig.botUsername = jda.selfUser.id
+        val platform =
+            DiscordPlatformService(
+                jda,
+                ChatFileIngestor(virtualPathsFactory, imageSummarizer),
+                scope,
+                renderer,
+            )
+        val ingress =
+            DiscordIngress(platform) { conversationId, message, chat ->
+                incoming.execute(ReceiveChatMessageUsecase.Command(conversationId, message, chat))
+            }
+        val listener =
+            object : ListenerAdapter() {
+                override fun onMessageReceived(event: MessageReceivedEvent) {
+                    val message =
+                        runCatching { event.toIncomingMessage() }
+                            .onFailure { log.error("Discord message handling failed", it) }
+                            .getOrNull() ?: return
+                    scope.launch {
+                        runCatching { ingress.receive(message) }
+                            .onFailure { log.error("Discord message handling failed", it) }
+                    }
+                }
+            }
+        agentConfig.botUsername = platform.botUsername
         jda.addEventListener(listener)
         return jda
     }
-
-    private suspend fun net.dv8tion.jda.api.entities.channel.middleman.MessageChannel.send(
-        text: String
-    ): DiscordSentMessage {
-        val message =
-            withContext(Dispatchers.IO) {
-                sendMessage(text).setAllowedMentions(emptyList()).complete()
-            }
-        return DiscordSentMessage(message.id, message.timeCreated.toInstant().toEpochMilli())
-    }
-
-    private suspend fun MessageChannel.loadDiscordHistoryPage(
-        resultChannelId: String,
-        limit: Int,
-        cursor: String?,
-    ): DiscordChannelHistoryPage =
-        loadDiscordChannelHistory(resultChannelId, limit, cursor) { before, pageSize ->
-            withContext(Dispatchers.IO) {
-                val messages =
-                    if (before == null) {
-                        history.retrievePast(pageSize).complete()
-                    } else {
-                        getHistoryBefore(before, pageSize).complete().retrievedHistory
-                    }
-                messages.map { it.toDiscordChannelHistoryMessage() }
-            }
-        }
-
-    private suspend fun ThreadChannel.loadDiscordThreadHistory(
-        parentChannelId: String,
-        limit: Int,
-        cursor: String?,
-    ): DiscordThreadHistoryPage {
-        val page = loadDiscordHistoryPage(parentChannelId, limit, cursor)
-        return DiscordThreadHistoryPage(page.channelId, id, page.messages, page.nextCursor)
-    }
-
-    private fun Message.toDiscordChannelHistoryMessage(): DiscordChannelHistoryMessage =
-        DiscordChannelHistoryMessage(
-            id = id,
-            sentAt = timeCreated.toInstant().toString(),
-            userId = author.id,
-            username = author.globalName ?: author.name,
-            isBot = author.isBot,
-            text = contentRaw,
-            threadId = startedThread?.id,
-        )
 
     private companion object {
         val log = LoggerFactory.getLogger(DiscordConfiguration::class.java)

@@ -7,7 +7,6 @@ import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
@@ -270,18 +269,14 @@ class SlackActivityTest {
                 },
             )
 
+        private val slackPlatform =
+            SlackPlatformService(slack.client, SlackApiClientImpl(), fileIngestor, scope)
+
         suspend fun receive(index: Int) {
-            val context =
-                object : EventContext() {
-                        override fun client() = this@Fixture.slack.client
-                    }
-                    .also {
-                        it.channelId = CHANNEL
-                        it.botUserId = "UBOT"
-                    }
+            val conversation = ChatConversationId(CHANNEL, THREAD)
             incoming.execute(
                 ReceiveChatMessageUsecase.Command(
-                    ChatConversationId(CHANNEL, THREAD),
+                    conversation,
                     IncomingMessage(
                         "m$index",
                         index.toLong(),
@@ -290,12 +285,8 @@ class SlackActivityTest {
                         IncomingMessageType.ASSISTANT_MESSAGE,
                     ),
                     SlackChatPlatformAdapter(
-                        context,
-                        ChatThreadId(THREAD, true),
-                        { emptyList() },
-                        fileIngestor,
-                        scope,
-                        SlackApiClientImpl().forClient { context.client() },
+                        slackPlatform,
+                        SlackMessageRoute(conversation, "m$index", "UBOT", null),
                     ),
                 )
             )

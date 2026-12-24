@@ -8,6 +8,8 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 
@@ -23,7 +25,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -46,23 +48,60 @@ class SlackTurnOutputStatusTest {
     }
 
     @Test
+    fun `ending another turn in the same thread leaves the first turn free to edit`() = runTest {
+        val api = SlackActivityApi { 0 }
+        val platform =
+            slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
+        val thread = ChatThreadId(THREAD, true)
+        val first = SlackTurnOutput(platform, CHANNEL, thread)
+        val second = SlackTurnOutput(platform, CHANNEL, thread)
+        val firstPosted = CompletableDeferred<Unit>()
+        val secondEnded = CompletableDeferred<Unit>()
+        val firstTurn = launch {
+            first.begin()
+            first.reportStatus("First pending", key = "todos")
+            firstPosted.complete(Unit)
+            secondEnded.await()
+            first.reportStatus("First complete", key = "todos")
+            first.end()
+        }
+        firstPosted.await()
+
+        second.begin()
+        second.reportStatus("Second pending", key = "todos")
+        second.end()
+        secondEnded.complete(Unit)
+        firstTurn.join()
+
+        assertEquals(
+            mapOf(STATUS_TS to "First complete", "1700000002.000" to "Second pending"),
+            api.visibleMessages(CHANNEL),
+        )
+        assertEquals(STATUS_TS, api.edits.single().ts)
+    }
+
+    @Test
     fun `rejected initial post allows the next invocation to create the message`() = runTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
         output.begin()
         api.rejectPosts = true
         output.reportStatus("Searching")
+        val visibleAfterRejection = api.visibleMessages(CHANNEL)
         api.rejectPosts = false
 
         // Act
         output.reportStatus("Running tests")
 
         // Assert
-        assertEquals(listOf("Searching", "Running tests"), api.replies.map { it.text })
-        assertTrue(api.replies.all { it.threadTs == null })
-        assertTrue(api.edits.isEmpty())
+        assertEquals(emptyMap(), visibleAfterRejection)
+        assertEquals(listOf("Searching", "Running tests"), api.postAttempts.map { it.text })
+        assertTrue(api.postAttempts.all { it.threadTs == null })
+        assertTrue(api.editAttempts.isEmpty())
+        assertEquals("Running tests", api.replies.single().text)
+        assertEquals(mapOf(STATUS_TS to "Running tests"), api.visibleMessages(CHANNEL))
         output.end()
     }
 
@@ -71,7 +110,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
         output.begin()
         api.postError = IOException("Unavailable")
         output.reportStatus("Searching")
@@ -91,11 +130,12 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
         output.begin()
         output.reportStatus("Searching")
         api.rejectEdits = true
         output.reportStatus("Reading files")
+        val visibleAfterRejection = api.visibleMessages(CHANNEL)
         api.rejectEdits = false
 
         // Act
@@ -103,8 +143,11 @@ class SlackTurnOutputStatusTest {
 
         // Assert
         assertEquals(1, api.replies.size)
-        assertEquals(listOf("Reading files", "Running tests"), api.edits.map { it.text })
-        assertEquals(listOf(STATUS_TS, STATUS_TS), api.edits.map { it.ts })
+        assertEquals(mapOf(STATUS_TS to "Searching"), visibleAfterRejection)
+        assertEquals(listOf("Reading files", "Running tests"), api.editAttempts.map { it.text })
+        assertEquals(listOf(STATUS_TS, STATUS_TS), api.editAttempts.map { it.ts })
+        assertEquals("Running tests", api.edits.single().text)
+        assertEquals(mapOf(STATUS_TS to "Running tests"), api.visibleMessages(CHANNEL))
         output.end()
     }
 
@@ -113,7 +156,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
         output.begin()
         output.reportStatus("Searching")
         api.editError = IOException("Unavailable")
@@ -135,7 +178,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -162,7 +205,7 @@ class SlackTurnOutputStatusTest {
             // Arrange
             val api = SlackActivityApi { 0 }
             val output =
-                SlackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+                slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
             output.begin()
             output.reportStatus("Investigating")
 
@@ -182,7 +225,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, false),
@@ -203,7 +246,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),
@@ -226,7 +269,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackTurnOutput(
+            slackTurnOutput(
                 api.client,
                 CHANNEL,
                 ChatThreadId(THREAD, true),

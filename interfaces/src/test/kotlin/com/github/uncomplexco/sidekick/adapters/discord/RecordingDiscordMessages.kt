@@ -8,14 +8,14 @@ internal class RecordingDiscordMessages {
     var failSend = false
     var failEdit = false
 
-    suspend fun send(text: String): DiscordSentMessage {
+    fun send(text: String): DiscordSentMessage {
         if (failSend) throw IOException("Send failed")
         val id = "message-${messages.size + 1}"
         messages[id] = text
         return DiscordSentMessage(id, 1_000L)
     }
 
-    suspend fun edit(messageId: String, text: String) {
+    fun edit(messageId: String, text: String) {
         if (failEdit) throw IOException("Edit failed")
         check(messageId in messages)
         messages[messageId] = text

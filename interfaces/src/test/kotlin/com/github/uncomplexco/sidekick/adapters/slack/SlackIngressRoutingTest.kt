@@ -131,6 +131,39 @@ class SlackIngressRoutingTest {
             }
     }
 
+    @ParameterizedTest(name = "DM file share missing {0} still admits its text and valid file")
+    @CsvSource(
+        """name, '{"permalink":"https://slack.example/F_INCOMPLETE"}'""",
+        """permalink, '{"name":"incomplete.txt"}'""",
+    )
+    fun `DM file share with incomplete metadata is acknowledged and admitted`(
+        @Suppress("UNUSED_PARAMETER") missingField: String,
+        metadata: String,
+    ) {
+        SlackSubsystemHarness(dir).use { slack ->
+            val ts = "1700000022.000"
+            val incompleteFile =
+                """{"id":"F_INCOMPLETE","url_private_download":"https://files.slack.com/F_INCOMPLETE",""" +
+                    metadata.removePrefix("{")
+            val ack =
+                slack.publishRawEvent(
+                    """{"type":"message","subtype":"file_share","channel":"D300","channel_type":"im",
+                        |"ts":"$ts","user":"U_ALICE","text":"Read the attached file",
+                        |"files":[$incompleteFile,{"id":"F_VALID","name":"valid.txt",
+                        |"permalink":"https://slack.example/F_VALID",
+                        |"url_private_download":"https://files.slack.com/F_VALID"}]}"""
+                        .trimMargin()
+                )
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertEquals(listOf(ts), slack.enqueuedMessageIds)
+            val admitted = slack.dispatched.single().messages.single()
+            assertEquals("Read the attached file", admitted.text)
+            assertEquals(listOf("F_VALID"), admitted.files.map { it.id })
+        }
+    }
+
     @ParameterizedTest(name = "DM text redelivery thread_ts={0} keeps one reply in {1}")
     @CsvSource(",1700000021.000", "1700000020.000,1700000020.000")
     fun `DM text redelivery is acknowledged without another enqueue or reply`(

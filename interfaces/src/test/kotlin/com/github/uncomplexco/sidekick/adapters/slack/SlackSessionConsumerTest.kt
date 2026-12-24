@@ -120,6 +120,51 @@ class SlackSessionConsumerTest {
     }
 
     @Test
+    fun `overlapping turns edit only their own progress message`() {
+        val turns = ControlledTurns()
+        val firstRoot = "1700000110.000"
+        val secondRoot = "1700000111.000"
+        SlackSubsystemHarness(dir) { session, _, chat, inbox ->
+                chat.lifecycle.begin()
+                try {
+                    chat.lifecycle.reportStatus("Starting ${session.threadId}")
+                    chat.lifecycle.reportStatus("Working ${session.threadId}")
+                    turns.run(chat, inbox)
+                } finally {
+                    chat.lifecycle.end()
+                }
+            }
+            .use { slack ->
+                slack.publishAppMention("C110", firstRoot, "<@USIDEKICK> first request")
+                val first = turns.next()
+
+                val ack = slack.publishAppMention("C110", secondRoot, "<@USIDEKICK> second request")
+                val second = turns.next()
+                val progressPosts = slack.slack.replies
+                val progressEdits = slack.slack.edits
+                second.reply("Second answer")
+                first.reply("First answer")
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertEquals(
+                    listOf(
+                        firstRoot to "Starting $firstRoot",
+                        secondRoot to "Starting $secondRoot",
+                    ),
+                    progressPosts.map { it.threadTs to it.text },
+                )
+                assertEquals(
+                    listOf(
+                        Triple("C110", "1700000001.000", "Working $firstRoot"),
+                        Triple("C110", "1700000002.000", "Working $secondRoot"),
+                    ),
+                    progressEdits.map { Triple(it.channel, it.ts, it.text) },
+                )
+            }
+    }
+
+    @Test
     fun `DM thread replies steer and continue the root session`() {
         val turns = ControlledTurns()
         SlackSubsystemHarness(dir) { _, _, chat, inbox -> turns.run(chat, inbox) }

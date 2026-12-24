@@ -1,6 +1,5 @@
 package com.github.uncomplexco.sidekick.adapters.discord
 
-import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
@@ -38,34 +37,14 @@ internal data class DiscordSentMessage(
 )
 
 internal class DiscordChatPlatformAdapter(
-    scope: SidekickCoroutineScope,
-    override val botUsername: String,
-    updateReaction: suspend (String, String, Boolean) -> Unit = { _, _, _ -> },
-    startTyping: () -> AutoCloseable,
-    private val loadChannelHistory: suspend (Int, String?) -> DiscordChannelHistoryPage,
-    private val loadThreadHistory: suspend (String, Int, String?) -> DiscordThreadHistoryPage,
-    private val fileIngestor: ChatFileIngestor,
-    upload: suspend (ReplyAttachment) -> DiscordSentMessage,
-    edit: suspend (String, String) -> Unit,
-    send: suspend (String) -> DiscordSentMessage,
-    renderer: ChatUiRenderer = ChatUiRenderer(),
-    sendCard: suspend (JsonObject) -> DiscordSentMessage = {
-        error("Card delivery is not configured")
-    },
-    private val projectChannelId: String,
+    private val platform: DiscordPlatformService,
+    private val route: DiscordMessageRoute,
     private val projectChannelDetails: ChatChannelDetails,
+    output: DiscordTurnOutput,
 ) : DiscordBackedChatPlatformAdapter {
-    private val output =
-        DiscordTurnOutput(
-            scope,
-            updateReaction,
-            startTyping,
-            upload,
-            edit,
-            renderer,
-            sendCard,
-            send,
-        )
+    override val botUsername: String
+        get() = platform.botUsername
+
     override val lifecycle: TurnLifecycle = output
     override val delivery: ResponseDelivery = output
 
@@ -76,24 +55,24 @@ internal class DiscordChatPlatformAdapter(
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
         projectChannelDetails.takeIf {
-            channelId == projectChannelId
+            channelId == route.projectChannel.id
         }
 
     override suspend fun loadChannelHistory(
         limit: Int,
         cursor: String?,
-    ): DiscordChannelHistoryPage = loadChannelHistory.invoke(limit, cursor)
+    ): DiscordChannelHistoryPage = platform.loadChannelHistory(route, limit, cursor)
 
     override suspend fun loadThreadHistory(
         threadId: String,
         limit: Int,
         cursor: String?,
-    ): DiscordThreadHistoryPage = loadThreadHistory.invoke(threadId, limit, cursor)
+    ): DiscordThreadHistoryPage = platform.loadThreadHistory(route, threadId, limit, cursor)
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
         files: List<IncomingChatFile>,
-    ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)
+    ): List<IncomingChatFile> = platform.ingestFiles(conversationId, files)
 }
 
 internal class DiscordTurnOutput(

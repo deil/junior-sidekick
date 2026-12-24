@@ -7,6 +7,7 @@ import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
@@ -20,6 +21,7 @@ import com.github.uncomplexco.sidekick.application.chat.TodoProgress
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
@@ -55,47 +57,53 @@ private fun attachmentUploadFailure(
     return null
 }
 
-class SlackChatPlatformAdapter(
-    private val ctx: EventContext,
-    threadId: ChatThreadId,
-    private val historyLoader: suspend (ConversationId) -> List<ChatMessage>,
-    private val fileIngestor: SlackFileIngestor,
-    scope: SidekickCoroutineScope,
-    override val slackApiClient: SlackApiClient,
-    renderer: ChatUiRenderer = ChatUiRenderer(),
+internal data class SlackMessageRoute(
+    val conversation: ChatConversationId,
+    val messageTs: String,
+    val botUserId: String,
+    val botId: String?,
+) {
+    val replyThread = ChatThreadId(conversation.threadId ?: messageTs, conversation.isThread)
+}
+
+internal fun EventContext.messageRoute(conversation: ChatConversationId, messageTs: String) =
+    SlackMessageRoute(conversation, messageTs, botUserId, botId ?: authTestResponse?.botId)
+
+internal class SlackChatPlatformAdapter(
+    private val slack: SlackPlatformService,
+    private val route: SlackMessageRoute,
 ) : SlackBackedChatPlatformAdapter {
-    override val botUsername: String = ctx.botUserId
-    private val output = SlackTurnOutput(ctx.client(), ctx.channelId, threadId, scope, renderer)
+    override val botUsername: String = route.botUserId
+    override val slackApiClient: SlackApiClient = slack.lookups
+    private val output = SlackTurnOutput(slack, route.conversation.channelId, route.replyThread)
     override val lifecycle: TurnLifecycle = output
     override val delivery: ResponseDelivery = output
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        historyLoader(conversationId)
+        slack.loadHistory(route, conversationId)
 
     override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
-        loadSlackUserDetails(slackApiClient, chatId)
+        slack.loadUserDetails(chatId)
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
-        loadSlackChannelDetails(slackApiClient, channelId)
+        slack.loadChannelDetails(channelId)
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
         files: List<IncomingChatFile>,
-    ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)
+    ): List<IncomingChatFile> = slack.ingestFiles(conversationId, files)
 }
 
 internal class SlackTurnOutput(
-    private val client: MethodsClient,
+    private val slack: SlackPlatformService,
     private val channelId: String,
     private val threadId: ChatThreadId?,
-    private val scope: SidekickCoroutineScope,
-    private val renderer: ChatUiRenderer = ChatUiRenderer(),
 ) : TurnLifecycle, ResponseDelivery {
     private class Activity(var renewal: Job? = null)
 
     private val statusLock = Any()
     private var activity: Activity? = null
-    private val messages = SlackProgressMessages(client, channelId, threadId?.threadTs, scope)
+    private val messages = slack.progressMessages(channelId, threadId?.threadTs)
 
     override fun begin() {
         synchronized(statusLock) {
@@ -111,14 +119,15 @@ internal class SlackTurnOutput(
             if (threadId == null) return
 
             if (current.renewal == null) {
-                val job = scope.launch {
-                    while (isActive) {
-                        delay(STATUS_RENEWAL_INTERVAL_MS)
-                        synchronized(statusLock) {
-                            if (activity === current && isActive) setStatus("processing")
+                val job =
+                    slack.scope.launch {
+                        while (isActive) {
+                            delay(STATUS_RENEWAL_INTERVAL_MS)
+                            synchronized(statusLock) {
+                                if (activity === current && isActive) setStatus("processing")
+                            }
                         }
                     }
-                }
                 current.renewal = job
                 job.invokeOnCompletion {
                     synchronized(statusLock) {
@@ -163,7 +172,70 @@ internal class SlackTurnOutput(
         progress()
     }
 
+    override suspend fun markCompleted(message: IncomingMessage) {
+        updateReaction(message, PROCESSING_REACTION, add = false)
+        updateReaction(message, COMPLETED_REACTION, add = true)
+    }
+
+    override suspend fun markFailed(message: IncomingMessage) {
+        updateReaction(message, PROCESSING_REACTION, add = false)
+    }
+
     override suspend fun deliver(
+        response: AgentResponse,
+        metadata: ResponseMetadata,
+    ): PublishedMessage = slack.deliver(channelId, messages.threadTs, response, metadata)
+
+    private fun setStatus(status: String) {
+        val targetThread = threadId ?: return
+        slack.setStatus(channelId, targetThread.threadTs, status)
+    }
+
+    private fun updateReaction(message: IncomingMessage, reaction: String, add: Boolean) {
+        slack.updateReaction(channelId, message.id, reaction, add)
+    }
+
+    private companion object {
+        const val STATUS_RENEWAL_INTERVAL_MS = 8_000L
+    }
+}
+
+internal class SlackPlatformService(
+    val client: MethodsClient,
+    slackLookups: SlackApiClientImpl,
+    private val fileIngestor: SlackFileIngestor,
+    val scope: SidekickCoroutineScope,
+    private val renderer: ChatUiRenderer = ChatUiRenderer(),
+) {
+    val lookups = slackLookups.forClient { client }
+
+    suspend fun messageAuthor(userId: String): MessageAuthor = toMessageAuthor(userId, lookups)
+
+    suspend fun loadUserDetails(userId: String): ChatUserDetails? =
+        loadSlackUserDetails(lookups, userId)
+
+    suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
+        loadSlackChannelDetails(lookups, channelId)
+
+    suspend fun loadHistory(
+        route: SlackMessageRoute,
+        conversationId: ConversationId,
+    ): List<ChatMessage> {
+        if (!route.conversation.isThread) return emptyList()
+        return loadThreadHistory(client, route, conversationId, fileIngestor, lookups)
+    }
+
+    suspend fun ingestFiles(
+        conversationId: ConversationId,
+        files: List<IncomingChatFile>,
+    ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)
+
+    fun progressMessages(channelId: String, threadTs: String?): SlackProgressMessages =
+        SlackProgressMessages(client, channelId, threadTs, scope)
+
+    suspend fun deliver(
+        channelId: String,
+        threadTs: String?,
         response: AgentResponse,
         metadata: ResponseMetadata,
     ): PublishedMessage {
@@ -235,7 +307,7 @@ internal class SlackTurnOutput(
         Loggers.SLACK.info("Posting Slack reply in {} with {} blocks", channelId, blocks.size)
         val postResponse = client.chatPostMessage { req ->
             req.channel(channelId)
-            messages.threadTs?.also { req.threadTs(it) }
+            threadTs?.also { req.threadTs(it) }
             req.text(fallbackText)
             if (parts.any { it.payload != null }) {
                 req.blocksAsString(JsonArray(blocks).toString())
@@ -254,7 +326,7 @@ internal class SlackTurnOutput(
                 )
                 client.chatPostMessage { req ->
                     req.channel(channelId)
-                    messages.threadTs?.also { req.threadTs(it) }
+                    threadTs?.also { req.threadTs(it) }
                     req.text(fallbackText)
                 }
             }
@@ -262,27 +334,17 @@ internal class SlackTurnOutput(
         return PublishedMessage(response.ts, slackTsToMillis(response.ts))
     }
 
-    override suspend fun markCompleted(message: IncomingMessage) {
-        updateReaction(message, PROCESSING_REACTION, add = false)
-        updateReaction(message, COMPLETED_REACTION, add = true)
-    }
-
-    override suspend fun markFailed(message: IncomingMessage) {
-        updateReaction(message, PROCESSING_REACTION, add = false)
-    }
-
-    private fun setStatus(status: String) {
-        val targetThread = threadId ?: return
+    fun setStatus(channelId: String, threadTs: String, status: String) {
         runCatching {
                 Loggers.SLACK.info(
                     "Updating Slack agent session status in {} thread {}: {}",
                     channelId,
-                    targetThread.threadTs,
+                    threadTs,
                     status,
                 )
                 val response = client.agentsSessionsSetStatus { req ->
                     req.channelId(channelId)
-                    req.threadTs(targetThread.threadTs)
+                    req.threadTs(threadTs)
                     req.status(status)
                     req
                 }
@@ -296,8 +358,9 @@ internal class SlackTurnOutput(
             .onFailure { Loggers.SLACK.warn("Slack agent session status update failed", it) }
     }
 
-    private fun updateReaction(
-        message: IncomingMessage,
+    fun updateReaction(
+        channelId: String,
+        messageTs: String,
         reaction: String,
         add: Boolean,
     ) {
@@ -306,13 +369,13 @@ internal class SlackTurnOutput(
                     if (add) {
                         client.reactionsAdd { req ->
                             req.channel(channelId)
-                            req.timestamp(message.id)
+                            req.timestamp(messageTs)
                             req.name(reaction)
                         }
                     } else {
                         client.reactionsRemove { req ->
                             req.channel(channelId)
-                            req.timestamp(message.id)
+                            req.timestamp(messageTs)
                             req.name(reaction)
                         }
                     }
@@ -325,10 +388,6 @@ internal class SlackTurnOutput(
                 }
             }
             .onFailure { Loggers.SLACK.warn("Slack processing reaction update failed", it) }
-    }
-
-    private companion object {
-        const val STATUS_RENEWAL_INTERVAL_MS = 8_000L
     }
 }
 
@@ -343,38 +402,6 @@ private fun replyBlocks(
         statusLine
             ?.let { asBlocks(context { block -> block.elements(listOf(markdownText(it))) }) }
             .orEmpty()
-
-fun slackChatPlatformAdapter(
-    ctx: EventContext,
-    threadId: ChatThreadId,
-    currentMessageTs: String,
-    fileIngestor: SlackFileIngestor,
-    scope: SidekickCoroutineScope,
-    slackApiClient: SlackApiClient,
-    renderer: ChatUiRenderer = ChatUiRenderer(),
-): SlackChatPlatformAdapter =
-    SlackChatPlatformAdapter(
-        ctx = ctx,
-        threadId = threadId,
-        historyLoader = { sessionId ->
-            if (threadId.isStarted) {
-                loadThreadHistory(
-                    ctx,
-                    threadId.threadTs,
-                    currentMessageTs,
-                    sessionId,
-                    fileIngestor,
-                    slackApiClient,
-                )
-            } else {
-                emptyList()
-            }
-        },
-        fileIngestor = fileIngestor,
-        scope = scope,
-        slackApiClient = slackApiClient,
-        renderer = renderer,
-    )
 
 internal fun incomingChatFiles(
     files: List<SlackFile>?,
@@ -407,19 +434,21 @@ class SlackFileIngestor(
 }
 
 private fun List<SlackFile>?.toIncomingChatFiles(): List<IncomingChatFile> =
-    this.orEmpty().take(MAX_MESSAGE_FILES).mapNotNull { file ->
-        if (file.id == null || file.urlPrivateDownload == null) return@mapNotNull null
-
-        IncomingChatFile(
-            id = file.id,
-            name = file.name,
-            mimetype = file.mimetype,
-            filetype = file.filetype,
-            permalink = file.permalink,
-            urlPrivateDownload = file.urlPrivateDownload,
-            localPath = null,
-        )
-    }
+    this.orEmpty()
+        .asSequence()
+        .mapNotNull { file ->
+            IncomingChatFile(
+                id = file.id ?: return@mapNotNull null,
+                name = file.name ?: return@mapNotNull null,
+                mimetype = file.mimetype,
+                filetype = file.filetype,
+                permalink = file.permalink ?: return@mapNotNull null,
+                urlPrivateDownload = file.urlPrivateDownload ?: return@mapNotNull null,
+                localPath = null,
+            )
+        }
+        .take(MAX_MESSAGE_FILES)
+        .toList()
 
 internal fun slackTsToMillis(ts: String): Long = (ts.toDouble().times(1000)).toLong()
 

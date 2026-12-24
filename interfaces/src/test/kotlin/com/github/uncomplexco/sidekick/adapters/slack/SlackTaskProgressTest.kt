@@ -30,7 +30,7 @@ class SlackTaskProgressTest {
         runTest {
             val api = SlackActivityApi { testScheduler.currentTime }
             val output =
-                SlackTurnOutput(
+                slackTurnOutput(
                     api.client,
                     "C123",
                     ChatThreadId("1700000000.000", true),

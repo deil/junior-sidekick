@@ -2,8 +2,10 @@ package com.github.uncomplexco.sidekick.adapters
 
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordIncomingMessage
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordIngress
+import com.github.uncomplexco.sidekick.adapters.discord.DiscordJdaTestGateway
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordMessageKind
-import com.github.uncomplexco.sidekick.adapters.discord.DiscordSentMessage
+import com.github.uncomplexco.sidekick.adapters.discord.DiscordMessageRoute
+import com.github.uncomplexco.sidekick.adapters.discord.DiscordPlatformService
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -68,14 +70,19 @@ class ChatFileIngestorTest {
             // Arrange
             val ingestor = ChatFileIngestor(paths, mock(ImageSummarizer::class.java))
             val received = mutableListOf<IncomingChatFile>()
+            val gateway = DiscordJdaTestGateway()
+            val dm = gateway.dm("123")
             val ingress =
-                DiscordIngress(ingestor, runtimeScope) { _, incoming, chat ->
+                DiscordIngress(DiscordPlatformService(gateway.jda, ingestor, runtimeScope)) {
+                    _,
+                    incoming,
+                    chat ->
                     received += chat.ingestFiles(conversationId, incoming.files)
                 }
             val message =
                 DiscordIncomingMessage(
                     id = "message",
-                    channelId = "123",
+                    route = DiscordMessageRoute(dm, dm, null, null, null),
                     createdAtMs = 1,
                     authorId = "user",
                     authorName = "User",
@@ -85,7 +92,7 @@ class ChatFileIngestorTest {
                 )
 
             // Act
-            ingress.receive(message, "bot") { DiscordSentMessage("reply", 2) }
+            ingress.receive(message)
 
             // Assert
             val ingested = received.single()

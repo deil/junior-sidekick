@@ -20,11 +20,9 @@ class AutomationSlackChatPlatformAdapterTest {
         val client = methodsClient(requests)
         val adapter =
             AutomationSlackChatPlatformAdapter(
-                client,
+                slackPlatformForOutputTests(client, SidekickCoroutineScope(backgroundScope)),
                 "C123",
                 "USIDEKICK",
-                SidekickCoroutineScope(backgroundScope),
-                SlackApiClientImpl().forClient { client },
             )
 
         // Act
