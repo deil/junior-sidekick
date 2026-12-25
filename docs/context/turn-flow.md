@@ -190,15 +190,9 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 ### Steering during execution
 
-After a complete tool batch, the strategy drains pending input for the session through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; messages arriving after the final drain remain for the next turn.
+After a complete tool batch, the strategy drains pending input for the session through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
 
 The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens a `ChatTurn` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
-
-`SteeringInbox.stopRequested()` is checked before starting a tool batch. After a batch finishes, `drain()` returns `SteeringInput.Messages` or `SteeringInput.StopRequested`. Stop takes precedence over queued input: the queue clears pending messages and ignores further input until the active handler exits. Tools already in the batch finish, but their results do not trigger another model request after Stop. A final model answer completes normally even if Stop was requested.
-
-A stopped agent returns `TurnExecutionResult.Stopped`. The coordinator marks consumed inputs skipped with `USER_STOPPED`, records token usage, removes processing reactions, and ends activity before delivering `STOP_ACK`. Stop leaves the conversation subscribed. Messages arriving after the handler finishes can start a new turn.
-
-For each requested tool in the stopped batch, Koog records an interruption error result without another model request. No synthetic user or assistant text is added. The coordinator stores the delivered acknowledgement in session history so stopped inputs are not reintroduced as pending skipped messages on the next turn.
 
 `TurnCoordinator` prepares each steering message's files and skill invocation, records it through `SessionManager.appendIncomingMessages` under the existing turn ID, and adds processing reactions. Steering bypasses participation classification, including deterministic checks; subscription-command semantics are not separately implemented for steering.
 
@@ -207,6 +201,18 @@ The requester identity and MCP connections remain those of the initial batch. Ne
 The OpenRouter client is wrapped with Koog `RetryingLLMClient` using `RetryConfig.PRODUCTION`, so transient provider failures such as 429s and temporary unavailability are retried before the turn sees an error. If execution still fails, `TurnCoordinator` posts one compact temporary-failure reply and marks all batch messages skipped with `AGENT_FAILURE`; it does not record an assistant reply in session history.
 
 Session intelligence level is per conversation and defaults to `normal`. The `enableTokenmaxxin` system tool switches the current conversation between `normal` and `ultrathink`; the selected intelligence level applies when future turns initialize Koog.
+
+### Stop
+
+**Stop interrupts current work so the user can redirect Sidekick.** The click and transport ACK mean only that a stop was requested. Stop does not wake an idle session or change its subscriptions. See [Slack's Stop UI and event](interfaces/slack/slack.md#agent-sessions-and-stop).
+
+**Stop is the highest-priority control request at cooperative steering checkpoints.** Sidekick checks before starting a tool batch and at the post-batch steering checkpoint. An already-running batch finishes. If a checkpoint stops the turn, Koog records an interruption error result for each requested tool in that batch, adds no synthetic user or assistant text, and makes no further model request. Final text can win and be delivered normally if the model returns it without reaching another checkpoint.
+
+**Ignore all pending session input, including messages and other events.** The cutoff uses local handling: when Sidekick handles Stop, ignore everything already waiting and all new input handled before the active handler exits. Click time and the transport ACK do not set the cutoff, and delivery order is not guaranteed. Ignored input cannot steer, restart, or become a later turn; if retained in history, it counts as skipped and is never actionable. The current chat queue deletes pending entries for the matching reply target and rejects new input for that target during this window. Only fresh input handled after handler exit is eligible under normal admission rules.
+
+**Confirm after cleanup.** If the turn stops, mark consumed inputs (the initial batch and any steering already taken into the turn) skipped with `USER_STOPPED` and record usage. Remove processing reactions and end activity, then deliver the distinct Stop confirmation (`STOP_ACK`). Recording the delivered confirmation in session history keeps stopped inputs from being picked up as pending skipped messages on the next turn.
+
+Example: A tool batch is running when a reply queues. Sidekick handles Stop, then receives a correction before cleanup finishes. The batch finishes, but neither message is used. A fresh correction handled after the confirmation and handler exit can start a turn.
 
 ### Response delivery and completion
 
@@ -227,6 +233,7 @@ The turn boundary starts after `ReceiveChatMessageUsecase.execute()` enqueues an
 - `SessionManager.recordAssistantReply`
 - `SessionManager.markMessagesSkipped`
 - `SessionManager.markMessagesSkipped` with an agent/model failure fallback reply
+- [Stop cleanup and confirmation](#stop)
 - an unhandled error before completion
 
 `TurnContext` is not durable session state. It is the turn-local working set derived from session state for one run.

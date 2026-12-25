@@ -14,7 +14,7 @@ Slack can deliver more than one event for the same user message. A channel menti
 
 App mentions are always explicit turns. Sidekick ignores its own plain message events and leaves channel mentions to the `app_mention` path. A DM can contain a Sidekick mention and still arrive as an assistant message.
 
-Slack ingress submits the original channel and nullable thread ID with the normalized message to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen before enqueueing. The queue groups admitted events by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; remaining input after the last steering drain forms the next turn.
+Slack ingress submits the original channel and nullable thread ID with the normalized message to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen before enqueueing. The queue groups admitted events by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; without a [Stop](turn-flow.md#stop), remaining input after the last steering drain forms the next turn.
 
 Pending messages retain their SQLite batch keys and serialization. A legacy key becomes drainable when an admitted event matches it and the consumer resolves the Project's chat adapter. If that adapter is missing, pending rows remain in SQLite. The queue reconstructs each event's original channel and thread from that key, and drains across keys in SQLite row ID order. Startup does not replay pending rows.
 
@@ -29,7 +29,7 @@ The unsubscribe command patterns are deterministic:
 - `(mute|leave) this thread`
 - `don't (reply|participate|watch)`
 
-Unsubscribed sessions drop passive thread messages in `ReceiveChatMessageUsecase.execute()` before they are enqueued. Explicit mentions are still admitted and resubscribe the session unless the mention is itself an unsubscribe command.
+Unsubscribing preserves the [session's identity and history](terminology.md#conversation-model). Unsubscribed sessions drop passive thread messages in `ReceiveChatMessageUsecase.execute()` before they are enqueued. Explicit mentions are still admitted and resubscribe the same session unless the mention is itself an unsubscribe command.
 
 ```text
 Slack event

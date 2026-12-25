@@ -8,7 +8,7 @@ Hierarchical index of project context documentation for future-us and AI agents.
 
 ## Core. Do not proceed until you read these files.
 
-- [terminology.md](terminology.md) – Core project terms for Sidekick conversations, chat platforms, sessions, and turns; read for naming alignment.
+- [terminology.md](terminology.md) – Sidekick terms for chat as session UI, headless sessions, subscriptions, turns, and Stop; read for naming and session-to-chat cardinality.
 - [practices.md](practices.md) – Core architectural and implementation practices for Kotlin/Spring backend code, chat adapters, use cases, sessions, turns, and tests; read for coding patterns.
 
 ## Domain Specs. Read these files based on relevance to current task or user's request.
@@ -17,7 +17,7 @@ Hierarchical index of project context documentation for future-us and AI agents.
   - [interfaces/web-authentication.md](interfaces/web-authentication.md) – Google sign-in, opaque bearer tokens, browser-session cookie scope, and the shared fixed 24-hour JWT/cookie expiry; read for web authentication and login persistence changes.
   - [interfaces/public-mcp.md](interfaces/public-mcp.md) – Draft inbound MCP interface, authenticated-user identity, project scope, and session boundaries; read for exposing Sidekick to other agents.
   - Slack
-    - [interfaces/slack/slack.md](interfaces/slack/slack.md) – Slack channel and thread identifier semantics, including `C`/`G`/`D` prefixes and DM channel handling; read for Slack adapter mapping changes.
+    - [interfaces/slack/slack.md](interfaces/slack/slack.md) – Slack channel and thread identifiers, root DM mapping, agent status, and native Stop UI; read for Slack adapter mapping or Stop event changes.
     - [interfaces/slack/access-context.md](interfaces/slack/access-context.md) – Draft home-organization, author-membership, conversation-sharing, and authorization boundaries; read for Slack access-control design.
   - Discord
     - [interfaces/discord/discord.md](interfaces/discord/discord.md) – Discord todo message delivery, editing, minute refreshes, and reply-target routing; read for Discord progress-message changes.
@@ -30,7 +30,7 @@ Hierarchical index of project context documentation for future-us and AI agents.
   - [tools/skills.md](tools/skills.md) – Skill sources, discovery, activation, and orchestrator catalog prompting; read for skills loading, prompting, and activation changes.
   - [tools/subagents.md](tools/subagents.md) – `Task` behavior, subagent system/user prompt shape, definition loading, context isolation, and tool access; read for subagent execution and prompt generation changes.
   - [tools/automations.md](tools/automations.md) – Project-owned instructions and triggers, SQLite persistence, isolated automated runs, and delivery; read for automation management and scheduled work.
-- [turn-flow.md](turn-flow.md) – Session/Turn processing model, turn boundary, and processing stages from Slack event through turn participation and response delivery; read for turn orchestration and participation changes.
+- [turn-flow.md](turn-flow.md) – Turn admission, participation, steering, cooperative Stop, and response delivery; read for turn orchestration and Stop behavior.
 - [turn-suspension.md](turn-suspension.md) – Durable turn checkpoint/resume semantics, external-action waiting, supersession, races, parallel tools, and Koog Persistence versus ChatMemory; read for suspended turns and per-user OAuth continuation work.
 - Sandbox
   - [sandbox/bash.md](sandbox/bash.md) – Bash execution through legacy Bubblewrap or the project-user v2 HTTP API, rootfs configuration, mounts, and the privileged Node.js helper; read for shell/tool execution changes.

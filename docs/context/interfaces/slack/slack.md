@@ -28,7 +28,7 @@ root direct message:  ChatConversationId(channelId = D..., threadId = null)
 
 Do not discard the Slack channel id for DMs. It is needed for reply delivery, session identity, logging, and state storage.
 
-For a root DM, Sidekick uses `ts` for the session and reply target while keeping the incoming `thread_ts` absent. Later replies use their `thread_ts` for the same session and reply target.
+A Sidekick chat in Slack is one thread, including in a DM channel. A root mention or root DM has no incoming `thread_ts`; Sidekick uses its `ts` as the thread root for the session and reply target. Later replies carry that same root as `thread_ts`. See [session identity](../../conversation-management.md#session-identity) for examples.
 
 ## Message identity
 
@@ -65,7 +65,7 @@ Duplicate cases seen in practice:
 | --- | --- | --- |
 | Channel message mentioning Sidekick | `app_mention` and `message.*` | `app_mention` |
 
-## Agent sessions and Stop
+## Turn progress
 
 `Todo` requires an outcome-focused `goal` describing the current user's ask and the
 full updated task list. It returns that list as a JSON array.
@@ -100,13 +100,15 @@ Both immediate updates and minute refreshes render that current snapshot.
 Scheduled-job executions keep todo snapshots in memory without posting or refreshing
 todo messages; their final response delivery is unchanged.
 
-Sidekick uses `agents.sessions.setStatus`: `processing` while working, renewed every eight seconds, and `active` on completion or stop. The API has a one-hour processing timeout and no custom loading text. Posting a reply does not clear processing automatically. The legacy custom-status API did not enable Stop in the target workspace.
+## Agent sessions and Stop
 
-The `agent_session_stopped` handler acknowledges Slack immediately and requests a cooperative stop for the channel/thread, including work started by a root mention. The queue discards pending input for that reply target and rejects new input for it until the stopped handler finishes.
+**Slack owns the native Stop button.** Sidekick reports `processing` via [`agents.sessions.setStatus`](https://docs.slack.dev/reference/methods/agents.sessions.setStatus/#starting-work). Slack shows Stop while processing if the app subscribes to [`agent_session_stopped`](https://docs.slack.dev/reference/events/agent_session_stopped/); otherwise Slack shows a non-interactive loading indicator. The API does not accept custom loading text.
 
-The agent checks for Stop before starting a tool batch and after draining steering input at the end of a batch. Running tools finish; their results are not sent to another model request after Stop. A final model answer is delivered normally. For a stopped turn, Sidekick records `USER_STOPPED`, clears processing reactions and activity, then sends `STOP_ACK`. The conversation remains subscribed.
+The event identifies the chat by `channel` and `thread_ts`, with no Sidekick turn ID. This includes a thread rooted at an incoming mention or DM. The adapter forwards the request asynchronously and ACKs Slack immediately. The transport ACK is separate from the [user-facing Stop confirmation](../../turn-flow.md#stop).
 
-Enable the bot event subscription and agent scopes described in [Set up Slack](../../../../SETUP_SLACK.md). App UI migration is a separate workspace configuration change.
+Slack does not reset `processing` on click or on a posted reply. Sidekick renews `processing` every eight seconds while working and explicitly reports `active` during cleanup. Slack's [one-hour processing timeout](https://docs.slack.dev/ai/agent-sessions/#session-timeouts) is separate from Stop.
+
+See [Set up Slack](../../../../SETUP_SLACK.md#native-stop-button) for the event subscription and app configuration.
 
 ## Channel Lookup
 
