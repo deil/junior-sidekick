@@ -7,8 +7,7 @@ import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 
 interface ChatPlatformAdapter {
     val botUsername: String
-    val lifecycle: TurnLifecycle
-    val delivery: ResponseDelivery
+    val turn: ChatTurn
 
     suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage>
 
@@ -115,10 +114,18 @@ interface TurnLifecycle {
     suspend fun markFailed(message: IncomingMessage)
 }
 
-data class ChatThreadId(
-    val threadTs: String,
-    val isStarted: Boolean,
+data class ChatTurn(
+    val delivery: ResponseDelivery,
+    val lifecycle: TurnLifecycle,
 )
+
+sealed interface ChatDestination {
+    val channelId: String
+
+    data class Channel(override val channelId: String) : ChatDestination
+
+    data class Thread(override val channelId: String, val threadId: String) : ChatDestination
+}
 
 data class ChatConversationId(
     val channelId: String,

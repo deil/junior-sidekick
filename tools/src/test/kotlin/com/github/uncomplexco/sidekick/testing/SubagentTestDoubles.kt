@@ -7,7 +7,6 @@ import ai.koog.serialization.typeToken
 import com.github.uncomplexco.sidekick.application.agent.AgentRunResult
 import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.SubagentProgress
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
@@ -72,9 +71,9 @@ class SubagentProgressRecorder : TurnLifecycle by CatalogOutput() {
     }
 }
 
-class SubagentProgressChat : ChatPlatformAdapter by CatalogChat() {
+class SubagentProgressChat : CatalogChat() {
     val recorder = SubagentProgressRecorder()
-    override val lifecycle: TurnLifecycle = recorder
+    override val turn = super.turn.copy(lifecycle = recorder)
 }
 
 class FailingSubagentRunner(

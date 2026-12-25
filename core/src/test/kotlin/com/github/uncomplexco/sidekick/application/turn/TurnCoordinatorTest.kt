@@ -13,6 +13,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -515,13 +516,16 @@ class TurnCoordinatorTest {
                 val base = chat(mutableListOf(), mutableListOf(), messageLifecycle = events)
                 val chat =
                     object : ChatPlatformAdapter by base {
-                        override val delivery =
-                            object : ResponseDelivery {
-                                override suspend fun deliver(
-                                    response: AgentResponse,
-                                    metadata: ResponseMetadata,
-                                ): PublishedMessage = error("delivery failed")
-                            }
+                        override val turn =
+                            base.turn.copy(
+                                delivery =
+                                    object : ResponseDelivery {
+                                        override suspend fun deliver(
+                                            response: AgentResponse,
+                                            metadata: ResponseMetadata,
+                                        ): PublishedMessage = error("delivery failed")
+                                    }
+                            )
                     }
                 val coordinator =
                     TurnCoordinator(
@@ -1219,8 +1223,7 @@ class TurnCoordinatorTest {
                             lifecycle += "failed"
                         }
                     }
-                override val lifecycle: TurnLifecycle = output
-                override val delivery: ResponseDelivery = output
+                override val turn = ChatTurn(delivery = output, lifecycle = output)
 
                 override suspend fun loadHistory(
                     conversationId: ConversationId
@@ -1302,17 +1305,20 @@ class TurnCoordinatorTest {
         val base = chat(mutableListOf(), mutableListOf())
         val failingBeginChat =
             object : ChatPlatformAdapter by base {
-                override val lifecycle =
-                    object : TurnLifecycle by base.lifecycle {
-                        override fun begin() {
-                            events += "begin"
-                            error("begin failed")
-                        }
+                override val turn =
+                    base.turn.copy(
+                        lifecycle =
+                            object : TurnLifecycle by base.turn.lifecycle {
+                                override fun begin() {
+                                    events += "begin"
+                                    error("begin failed")
+                                }
 
-                        override fun end() {
-                            events += "end"
-                        }
-                    }
+                                override fun end() {
+                                    events += "end"
+                                }
+                            }
+                    )
             }
         val coordinator =
             TurnCoordinator(
@@ -1464,8 +1470,7 @@ class TurnCoordinatorTest {
                         messageLifecycle += message.id to "failed"
                     }
                 }
-            override val lifecycle: TurnLifecycle = output
-            override val delivery: ResponseDelivery = output
+            override val turn = ChatTurn(delivery = output, lifecycle = output)
 
             override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
                 emptyList()

@@ -5,6 +5,7 @@ import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
@@ -45,8 +46,7 @@ internal class DiscordChatPlatformAdapter(
     override val botUsername: String
         get() = platform.botUsername
 
-    override val lifecycle: TurnLifecycle = output
-    override val delivery: ResponseDelivery = output
+    override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
         emptyList()

@@ -12,6 +12,7 @@ import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionCont
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
@@ -115,11 +116,7 @@ class HeadlessTaskRunner(
 
     private object HeadlessChat : ChatPlatformAdapter, TurnLifecycle, ResponseDelivery {
         override val botUsername = "sidekick"
-        override val lifecycle: TurnLifecycle
-            get() = this
-
-        override val delivery: ResponseDelivery
-            get() = this
+        override val turn = ChatTurn(delivery = this, lifecycle = this)
 
         override fun begin() = Unit
 

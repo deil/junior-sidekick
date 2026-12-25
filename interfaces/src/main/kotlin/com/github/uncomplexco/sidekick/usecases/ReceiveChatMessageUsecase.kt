@@ -114,7 +114,7 @@ class ReceiveChatMessageUsecase(
         chatSubscriptions.unsubscribe(subscriptionChatId)
         log.info("{} unsubscribed via command id={}", chatId.logLabel(), messageId)
         try {
-            chat.delivery.deliverUnsubscribedAck()
+            chat.turn.delivery.deliverUnsubscribedAck()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

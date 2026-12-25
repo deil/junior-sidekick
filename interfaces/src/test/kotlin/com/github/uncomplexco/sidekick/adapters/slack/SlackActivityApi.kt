@@ -1,6 +1,6 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.slack.api.RequestConfigurator
 import com.slack.api.methods.MethodsClient
@@ -9,6 +9,8 @@ import com.slack.api.methods.request.chat.ChatPostMessageRequest
 import com.slack.api.methods.request.chat.ChatUpdateRequest
 import com.slack.api.methods.request.conversations.ConversationsInfoRequest
 import com.slack.api.methods.request.conversations.ConversationsRepliesRequest
+import com.slack.api.methods.request.reactions.ReactionsAddRequest
+import com.slack.api.methods.request.reactions.ReactionsRemoveRequest
 import com.slack.api.methods.request.users.UsersInfoRequest
 import com.slack.api.methods.request.views.ViewsPublishRequest
 import com.slack.api.methods.response.agents.sessions.AgentsSessionsSetStatusResponse
@@ -33,15 +35,16 @@ internal fun slackPlatformForOutputTests(client: MethodsClient, scope: SidekickC
 
 internal fun slackTurnOutput(
     client: MethodsClient,
-    channelId: String,
-    threadId: ChatThreadId?,
+    destination: ChatDestination,
     scope: SidekickCoroutineScope,
-) = SlackTurnOutput(slackPlatformForOutputTests(client, scope), channelId, threadId)
+) = SlackTurnOutput(slackPlatformForOutputTests(client, scope), destination)
 
 /** Slack API edge double. Processing expires after an hour; replies do not clear it. */
 internal class SlackActivityApi(private val now: () -> Long) {
     private val statuses = mutableMapOf<Pair<String, String>, Activity>()
     private val statusCalls = mutableListOf<StatusCall>()
+    private val acceptedStatuses = mutableListOf<StatusCall>()
+    private val reactionCalls = mutableListOf<ReactionCall>()
     private val attemptedPosts = mutableListOf<ChatPostMessageRequest>()
     private val attemptedEdits = mutableListOf<ChatUpdateRequest>()
     private val postedMessages = mutableListOf<ChatPostMessageRequest>()
@@ -49,7 +52,7 @@ internal class SlackActivityApi(private val now: () -> Long) {
     private val messages = mutableMapOf<Pair<String, String>, String?>()
     private val channelRequests = mutableListOf<String>()
     private val userRequests = mutableListOf<String>()
-    private val threadReplyRequests = mutableListOf<Pair<String, String>>()
+    private val threadReplyRequests = mutableListOf<ConversationsRepliesRequest>()
     private val publishedViews = mutableListOf<ViewsPublishRequest>()
     val edits: List<ChatUpdateRequest>
         @Synchronized get() = updatedMessages.toList()
@@ -66,6 +69,12 @@ internal class SlackActivityApi(private val now: () -> Long) {
     val calls: List<StatusCall>
         @Synchronized get() = statusCalls.toList()
 
+    val appliedStatuses: List<StatusCall>
+        @Synchronized get() = acceptedStatuses.toList()
+
+    val reactions: List<ReactionCall>
+        @Synchronized get() = reactionCalls.toList()
+
     val requestedChannels: List<String>
         @Synchronized get() = channelRequests.toList()
 
@@ -73,6 +82,9 @@ internal class SlackActivityApi(private val now: () -> Long) {
         @Synchronized get() = userRequests.toList()
 
     val requestedThreadReplies: List<Pair<String, String>>
+        get() = threadReplyCalls.map { it.channel to it.ts }
+
+    val threadReplyCalls: List<ConversationsRepliesRequest>
         @Synchronized get() = threadReplyRequests.toList()
 
     val views: List<ViewsPublishRequest>
@@ -166,7 +178,7 @@ internal class SlackActivityApi(private val now: () -> Long) {
                                 ConversationsRepliesRequest.ConversationsRepliesRequestBuilder
                             >
                     val request = configure.configure(ConversationsRepliesRequest.builder()).build()
-                    recordThreadReplyRequest(request.channel, request.ts)
+                    recordThreadReplyRequest(request)
                     threadReplies(request)
                 }
                 "viewsPublish" -> {
@@ -195,8 +207,29 @@ internal class SlackActivityApi(private val now: () -> Long) {
                         if (!accepted) it.error = "temporary_failure"
                     }
                 }
-                "reactionsAdd" -> ReactionsAddResponse().also { it.isOk = true }
-                "reactionsRemove" -> ReactionsRemoveResponse().also { it.isOk = true }
+                "reactionsAdd" -> {
+                    val configure =
+                        args!![0]
+                            as RequestConfigurator<ReactionsAddRequest.ReactionsAddRequestBuilder>
+                    val request = configure.configure(ReactionsAddRequest.builder()).build()
+                    recordReaction(
+                        ReactionCall(true, request.channel, request.timestamp, request.name)
+                    )
+                    ReactionsAddResponse().also { it.isOk = true }
+                }
+                "reactionsRemove" -> {
+                    val configure =
+                        args!![0]
+                            as
+                            RequestConfigurator<
+                                ReactionsRemoveRequest.ReactionsRemoveRequestBuilder
+                            >
+                    val request = configure.configure(ReactionsRemoveRequest.builder()).build()
+                    recordReaction(
+                        ReactionCall(false, request.channel, request.timestamp, request.name)
+                    )
+                    ReactionsRemoveResponse().also { it.isOk = true }
+                }
                 "chatPostMessage" -> {
                     val configure =
                         args!![0]
@@ -228,8 +261,13 @@ internal class SlackActivityApi(private val now: () -> Long) {
     }
 
     @Synchronized
-    private fun recordThreadReplyRequest(channelId: String, ts: String) {
-        threadReplyRequests += channelId to ts
+    private fun recordThreadReplyRequest(request: ConversationsRepliesRequest) {
+        threadReplyRequests += request
+    }
+
+    @Synchronized
+    private fun recordReaction(call: ReactionCall) {
+        reactionCalls += call
     }
 
     @Synchronized
@@ -277,6 +315,7 @@ internal class SlackActivityApi(private val now: () -> Long) {
 
     @Synchronized
     private fun setStatus(request: AgentsSessionsSetStatusRequest) {
+        acceptedStatuses += StatusCall(now(), request)
         val key = request.channelId to request.threadTs
         if (request.status == "active") {
             statuses.remove(key)
@@ -289,4 +328,6 @@ internal class SlackActivityApi(private val now: () -> Long) {
     private data class Activity(val text: String, val expiresAt: Long)
 
     data class StatusCall(val time: Long, val request: AgentsSessionsSetStatusRequest)
+
+    data class ReactionCall(val add: Boolean, val channel: String, val ts: String, val name: String)
 }

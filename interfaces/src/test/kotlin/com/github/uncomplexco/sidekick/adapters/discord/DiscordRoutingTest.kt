@@ -66,20 +66,20 @@ class DiscordRoutingTest {
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
         val (_, chat) = inputs.single()
 
-        chat.lifecycle.begin()
-        chat.lifecycle.progress()
+        chat.turn.lifecycle.begin()
+        chat.turn.lifecycle.progress()
         val delivery =
             try {
                 withTimeout(5_000) { creationStarted.await() }
                 // Run delivery up to its first suspension before releasing thread creation.
                 async(start = CoroutineStart.UNDISPATCHED) {
-                    chat.delivery.deliver(AgentResponse("Finished"))
+                    chat.turn.delivery.deliver(AgentResponse("Finished"))
                 }
             } finally {
                 releaseCreation.countDown()
             }
         val (typingChannel, reply) = withTimeout(5_000) { typing.await() to delivery.await() }
-        chat.lifecycle.end()
+        chat.turn.lifecycle.end()
 
         assertEquals("200", typingChannel)
         assertEquals(listOf("100" to "200"), gateway.createdThreads)
@@ -99,12 +99,46 @@ class DiscordRoutingTest {
         )
         val (_, chat) = inputs.single()
 
-        val reply = chat.delivery.deliver(AgentResponse("Reused"))
+        val reply = chat.turn.delivery.deliver(AgentResponse("Reused"))
 
         assertEquals(mapOf("message-1" to "Reused"), posted.messages)
         assertEquals(PublishedMessage("message-1", 1_000), reply)
         assertEquals(emptyList(), gateway.createdThreads)
     }
+
+    @Test
+    fun `a guild mention reuses the cached starter thread when the event does not include it`() =
+        runBlocking {
+            val parent = gateway.guildChannel("100")
+            val thread = gateway.thread("200")
+            gateway.registerThread(thread, parent)
+            gateway.createThread(parent, "200", thread)
+            val posted = RecordingDiscordMessages()
+            gateway.send(thread, posted::send)
+            ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+            val (_, chat) = inputs.single()
+
+            chat.turn.delivery.deliver(AgentResponse("Reused"))
+
+            assertEquals(mapOf("message-1" to "Reused"), posted.messages)
+            assertEquals(emptyList(), gateway.createdThreads)
+        }
+
+    @Test
+    fun `a reply in an uncached thread uses the event channel without creating a thread`() =
+        runBlocking {
+            val parent = gateway.guildChannel("100")
+            val thread = gateway.thread("300")
+            val posted = RecordingDiscordMessages()
+            gateway.send(thread, posted::send)
+            ingress.receive(mention("400", parent, source = thread))
+            val (_, chat) = inputs.single()
+
+            chat.turn.delivery.deliver(AgentResponse("In the same thread"))
+
+            assertEquals(mapOf("message-1" to "In the same thread"), posted.messages)
+            assertEquals(emptyList(), gateway.createdThreads)
+        }
 
     @Test
     fun `an attachment-only reply uploads in the starter thread and returns the file message`() =
@@ -123,7 +157,7 @@ class DiscordRoutingTest {
             val (_, chat) = inputs.single()
 
             val reply =
-                chat.delivery.deliver(
+                chat.turn.delivery.deliver(
                     AgentResponse(
                         "",
                         attachments = listOf(ReplyAttachment(report, "report.csv", "text/csv", 9)),
@@ -145,8 +179,8 @@ class DiscordRoutingTest {
         val (first, firstChat) = inputs[0]
         val (second, secondChat) = inputs[1]
 
-        firstChat.lifecycle.markProcessing(first)
-        secondChat.lifecycle.markProcessing(second)
+        firstChat.turn.lifecycle.markProcessing(first)
+        secondChat.turn.lifecycle.markProcessing(second)
 
         assertEquals(
             listOf(Reaction("100", "200", "👀", true), Reaction("300", "400", "👀", true)),
@@ -164,8 +198,8 @@ class DiscordRoutingTest {
             gateway.edit(thread, posted::edit)
             ingress.receive(mention("200", parent, source = thread))
             ingress.receive(mention("400", parent, source = thread))
-            val first = inputs[0].second.lifecycle
-            val second = inputs[1].second.lifecycle
+            val first = inputs[0].second.turn.lifecycle
+            val second = inputs[1].second.turn.lifecycle
             first.begin()
             first.reportStatus("First pending", "todos")
 
@@ -193,7 +227,7 @@ class DiscordRoutingTest {
             ingress.receive(
                 gateway.guildMention("200", parent, startedThread = thread).toIncomingMessage()
             )
-            val lifecycle = inputs.single().second.lifecycle
+            val lifecycle = inputs.single().second.turn.lifecycle
             lifecycle.begin()
 
             lifecycle.reportStatus("Pending @everyone", "todos")

@@ -45,7 +45,7 @@ class TurnCoordinator(
             }
         } catch (error: ProjectConfigurationException) {
             log.warn("Turn rejected: {}", error.message, error)
-            trigger.chat.delivery.deliverRuntimeFailure(error)
+            trigger.chat.turn.delivery.deliverRuntimeFailure(error)
         }
     }
 
@@ -57,23 +57,22 @@ class TurnCoordinator(
     ) {
         if (batch.messages.isEmpty()) return
 
-        var stoppedConversation: ConversationId? = null
-        try {
-            chat.lifecycle.begin()
-            if (processIncoming(conversationId, batch, chat, inbox)) {
-                stoppedConversation = conversationId
+        val (delivery, lifecycle) = chat.turn
+        val stopped =
+            try {
+                lifecycle.begin()
+                processIncoming(conversationId, batch, chat, inbox)
+            } finally {
+                lifecycle.end()
             }
-        } finally {
-            chat.lifecycle.end()
-        }
-        stoppedConversation?.let { recordStoppedAck(it, chat) }
+        if (stopped) recordStoppedAck(conversationId, delivery)
     }
 
     private suspend fun recordStoppedAck(
         conversationId: ConversationId,
-        chat: ChatPlatformAdapter,
+        delivery: ResponseDelivery,
     ) {
-        val published = chat.delivery.deliverStoppedAck()
+        val published = delivery.deliverStoppedAck()
         sessions.recordAssistantReply(
             conversationId = conversationId,
             text = ResponseDelivery.STOP_ACK,
@@ -89,7 +88,7 @@ class TurnCoordinator(
         val turnStartedAt = TimeSource.Monotonic.markNow()
 
         try {
-            trigger.chat.lifecycle.begin()
+            trigger.chat.turn.lifecycle.begin()
             val project = sessions.resolveProjectContext(trigger.conversationId)
             val currentMessage = automationMessage(trigger.automation, trigger.startedAtMs)
             val turn =
@@ -104,7 +103,7 @@ class TurnCoordinator(
                 )
             executeAgentTurn(trigger.conversationId, turn, trigger.chat, turnStartedAt)
         } finally {
-            trigger.chat.lifecycle.end()
+            trigger.chat.turn.lifecycle.end()
         }
     }
 
@@ -123,8 +122,9 @@ class TurnCoordinator(
         sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
                 SessionContextCompactor.CompactionHook.PreCompaction ->
-                    chat.lifecycle.progress("Compacting conversation...")
-                SessionContextCompactor.CompactionHook.PostCompaction -> chat.lifecycle.progress()
+                    chat.turn.lifecycle.progress("Compacting conversation...")
+                SessionContextCompactor.CompactionHook.PostCompaction ->
+                    chat.turn.lifecycle.progress()
             }
         }
 
@@ -184,7 +184,7 @@ class TurnCoordinator(
         inbox: SteeringInbox?,
     ): Boolean {
         val respondingInputs = inputs.toMutableList()
-        respondingInputs.forEach { it.chat.lifecycle.markProcessing(it.message) }
+        respondingInputs.forEach { it.chat.turn.lifecycle.markProcessing(it.message) }
         var stopObserved = false
 
         try {
@@ -210,7 +210,7 @@ class TurnCoordinator(
                             prepareMessages(pending, turn.context.conversation.conversationId)
                         val updated = sessions.appendIncomingMessages(currentTurn, recorded, files)
                         respondingInputs += pending
-                        pending.forEach { it.chat.lifecycle.markProcessing(it.message) }
+                        pending.forEach { it.chat.turn.lifecycle.markProcessing(it.message) }
                         log.info(
                             "{} steered turn={} messages={}",
                             turn.context.conversation.conversationId.lockKey(),
@@ -221,16 +221,16 @@ class TurnCoordinator(
                     }
                 }
             if (outcome == TurnOutcome.COMPLETED) {
-                respondingInputs.forEach { it.chat.lifecycle.markCompleted(it.message) }
+                respondingInputs.forEach { it.chat.turn.lifecycle.markCompleted(it.message) }
             } else {
-                respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
+                respondingInputs.forEach { it.chat.turn.lifecycle.markFailed(it.message) }
             }
             return outcome == TurnOutcome.STOPPED
         } catch (error: CancellationException) {
-            respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
+            respondingInputs.forEach { it.chat.turn.lifecycle.markFailed(it.message) }
             throw error
         } catch (error: Exception) {
-            respondingInputs.forEach { it.chat.lifecycle.markFailed(it.message) }
+            respondingInputs.forEach { it.chat.turn.lifecycle.markFailed(it.message) }
             throw error
         }
     }
@@ -272,7 +272,7 @@ class TurnCoordinator(
                     messageIds = currentTurn.messages.map { it.id },
                     reason = AGENT_FAILURE_REASON,
                 )
-                runCatching { chat.delivery.deliverRuntimeFailure(error) }
+                runCatching { chat.turn.delivery.deliverRuntimeFailure(error) }
                 return TurnOutcome.FAILED
             }
 
@@ -289,7 +289,13 @@ class TurnCoordinator(
                 TurnOutcome.STOPPED
             }
             is TurnExecutionResult.Completed -> {
-                deliverCompletedTurn(conversationId, currentTurn, chat, turnStartedAt, agentResult)
+                deliverCompletedTurn(
+                    conversationId,
+                    currentTurn,
+                    chat.turn.delivery,
+                    turnStartedAt,
+                    agentResult,
+                )
                 TurnOutcome.COMPLETED
             }
         }
@@ -298,14 +304,14 @@ class TurnCoordinator(
     private suspend fun deliverCompletedTurn(
         conversationId: ConversationId,
         turn: RecordedTurn,
-        chat: ChatPlatformAdapter,
+        delivery: ResponseDelivery,
         turnStartedAt: TimeMark,
         agentResult: TurnExecutionResult.Completed,
     ) {
         val agentReply = agentResult.response
         val replyMessageId =
             try {
-                chat.delivery.deliver(
+                delivery.deliver(
                     agentReply,
                     ResponseMetadata.Turn(
                         TurnStats(

@@ -1,24 +1,23 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 
 internal class AutomationSlackChatPlatformAdapter(
     private val slack: SlackPlatformService,
-    channelId: String,
+    destination: ChatDestination.Channel,
     override val botUsername: String,
 ) : SlackBackedChatPlatformAdapter {
     override val slackApiClient: SlackApiClient = slack.lookups
-    private val output = SlackTurnOutput(slack, channelId, threadId = null)
-    override val lifecycle: TurnLifecycle = output
-    override val delivery: ResponseDelivery = output
+    private val output = SlackTurnOutput(slack, destination)
+    override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
         emptyList()

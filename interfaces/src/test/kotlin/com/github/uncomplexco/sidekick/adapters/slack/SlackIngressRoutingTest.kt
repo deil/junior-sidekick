@@ -1,15 +1,31 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
+import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
+import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.chat.SteeringInput
+import com.github.uncomplexco.sidekick.application.context.ProjectContexts
+import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
+import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
+import com.github.uncomplexco.sidekick.application.stats.AgentStats
+import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
+import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
+import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.slack.api.bolt.response.Response
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
 import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
@@ -31,56 +47,90 @@ import org.junit.jupiter.params.provider.CsvSource
 class SlackIngressRoutingTest {
     @TempDir lateinit var dir: Path
 
-    @ParameterizedTest(name = "DM text thread_ts={0} replies once in {1} for {2}")
-    @CsvSource(
-        ",1700000021.000,Help me draft a reply,",
-        ",1700000021.000,<@USIDEKICK> unsubscribe,",
-        "1700000020.000,1700000020.000,unsubscribe,Earlier Slack message",
-    )
-    fun `DM text admits an assistant message and replies under the expected root`(
-        threadTs: String?,
-        replyThread: String,
-        text: String,
-        expectedHistoryText: String?,
-    ) {
-        val loadedHistory = CompletableDeferred<List<String>>()
-        SlackSubsystemHarness(dir) { conversation, _, chat, _ ->
-                loadedHistory.complete(chat.loadHistory(conversation).map { it.text })
-                chat.delivery.deliver(AgentResponse("Answer"))
+    @ParameterizedTest(name = "root DM replies without fetching history for {0}")
+    @CsvSource("Help me draft a reply", "<@USIDEKICK> unsubscribe")
+    fun `root DM text admits an assistant message without fetching history`(text: String) {
+        val history = CompletableDeferred<List<Pair<String, String>>>()
+        val ts = "1700000021.000"
+        respondingSlack(history).use { slack ->
+            val ack = slack.publishMessage("D300", ts, text, channelType = "im")
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertAssistantDm(slack, "D300", ts, null, ts)
+            assertEquals(text, slack.dispatched.single().messages.single().text)
+            assertEquals(emptyList(), slack.dispatched.single().messages.single().files)
+            assertEquals(emptyList(), slack.slack.threadReplyCalls)
+            assertEquals(emptyList(), runBlocking { withTimeout(5_000) { history.await() } })
+        }
+    }
+
+    @Test
+    fun `threaded DM supplies Slack history and reacts to the incoming reply`() {
+        val history = CompletableDeferred<List<Pair<String, String>>>()
+        val root = "1700000020.000"
+        val ts = "1700000021.000"
+        respondingSlack(history).use { slack ->
+            val earlier =
+                Message().apply {
+                    this.ts = root
+                    user = "U_ALICE"
+                    text = "Earlier Slack message"
+                }
+            slack.slack.threadReplies = { request ->
+                ConversationsRepliesResponse().apply {
+                    isOk = true
+                    // Bolt looks up Assistant metadata for the same channel and root.
+                    messages = if (request.isIncludeAllMetadata) emptyList() else listOf(earlier)
+                }
+            }
+
+            val ack = slack.publishAssistantMessage("D300", root, ts, "unsubscribe")
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertAssistantDm(slack, "D300", ts, root, root)
+            assertEquals("unsubscribe", slack.dispatched.single().messages.single().text)
+            assertEquals(emptyList(), slack.dispatched.single().messages.single().files)
+            val (metadataCalls, historyCalls) =
+                slack.slack.threadReplyCalls.partition {
+                    it.isIncludeAllMetadata
+                }
+            assertTrue(metadataCalls.any { it.channel == "D300" && it.ts == root })
+            assertEquals(setOf("D300" to root), historyCalls.map { it.channel to it.ts }.toSet())
+            assertEquals(
+                listOf(root to "Earlier Slack message"),
+                runBlocking { withTimeout(5_000) { history.await() } },
+            )
+            assertEquals(
+                listOf(
+                    SlackActivityApi.ReactionCall(true, "D300", ts, "eyes"),
+                    SlackActivityApi.ReactionCall(false, "D300", ts, "eyes"),
+                    SlackActivityApi.ReactionCall(true, "D300", ts, "white_check_mark"),
+                ),
+                slack.slack.reactions,
+            )
+        }
+    }
+
+    @Test
+    fun `a skipped root DM is recorded without starting processing or posting`() {
+        val coordinator = slackTurnCoordinator { _, _, _ -> error("No agent call expected") }
+        val ts = "1700000021.000"
+        SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
+                coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
             }
             .use { slack ->
-                slack.slack.threadReplies = {
-                    ConversationsRepliesResponse().apply {
-                        isOk = true
-                        messages =
-                            listOf(
-                                Message().apply {
-                                    ts = "1700000020.000"
-                                    user = "U_ALICE"
-                                    this.text = "Earlier Slack message"
-                                }
-                            )
-                    }
-                }
-                val ts = "1700000021.000"
-                val ack =
-                    slack.publishMessage(
-                        "D300",
-                        ts,
-                        text,
-                        threadTs = threadTs,
-                        channelType = "im",
-                    )
+                val ack = slack.publishMessage("D300", ts, "Thanks!", channelType = "im")
                 slack.awaitQueueIdle()
 
+                val store = FilesystemConversationStateStore(agentConfig(), ChatPlatform.SLACK)
+                val saved = store.load(ConversationId("D300", ts)).messages.single()
                 assertEquals(200, ack.statusCode)
-                assertAssistantDm(slack, "D300", ts, threadTs, replyThread)
-                assertEquals(text, slack.dispatched.single().messages.single().text)
-                assertEquals(emptyList(), slack.dispatched.single().messages.single().files)
-                assertEquals(
-                    listOfNotNull(expectedHistoryText),
-                    runBlocking { withTimeout(5_000) { loadedHistory.await() } },
-                )
+                assertEquals("ACKNOWLEDGMENT", saved.skippedReason)
+                assertTrue(slack.slack.calls.none { it.request.status == "processing" })
+                assertEquals(emptyList(), slack.slack.reactions)
+                assertEquals(emptyList(), slack.replies)
             }
     }
 
@@ -96,7 +146,7 @@ class SlackIngressRoutingTest {
         text: String,
     ) {
         SlackSubsystemHarness(dir) { _, _, chat, _ ->
-                chat.delivery.deliver(AgentResponse("Answer"))
+                chat.turn.delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val ts = "1700000022.000"
@@ -203,7 +253,7 @@ class SlackIngressRoutingTest {
         publish: (SlackSubsystemHarness) -> Response,
     ) {
         SlackSubsystemHarness(dir) { _, _, chat, _ ->
-                chat.delivery.deliver(AgentResponse("Answer"))
+                chat.turn.delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val expectedEnqueues = listOf(messageId)
@@ -768,7 +818,11 @@ class SlackIngressRoutingTest {
             slack.awaitQueueIdle()
 
             assertEquals(200, ack.statusCode)
-            assertEquals(listOf("Unsubscribed. Mention me to resume"), slack.replies)
+            val reply = slack.slack.replies.single()
+            assertEquals("Unsubscribed. Mention me to resume", reply.text)
+            assertEquals("C600", reply.channel)
+            assertEquals("1700000051.000", reply.threadTs)
+            assertEquals(emptyList(), slack.slack.calls)
             assertNull(slack.project("C600"))
             assertNull(slack.session("C600:1700000051.000"))
             assertEquals(emptySet(), slack.subscribedUids("C600", "1700000051.000"))
@@ -787,6 +841,43 @@ class SlackIngressRoutingTest {
         )
         slack.awaitQueueIdle()
         assertEquals(setOf("C200:1700000010.000"), slack.subscribedUids("C200", "1700000010.000"))
+    }
+
+    private fun agentConfig() =
+        AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).apply {
+            botUsername = "USIDEKICK"
+        }
+
+    private fun respondingSlack(
+        history: CompletableDeferred<List<Pair<String, String>>>
+    ): SlackSubsystemHarness {
+        val coordinator = slackTurnCoordinator { turn, _, _ ->
+            history.complete(turn.context.conversation.history.messages.map { it.id to it.text })
+            TurnExecutionResult.Completed(
+                AgentResponse("Answer"),
+                AgentStats("normal", AgentUsageStats()),
+            )
+        }
+        return SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
+            coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
+        }
+    }
+
+    private fun slackTurnCoordinator(agent: AgentTurnExecutor): TurnCoordinator {
+        val config = agentConfig()
+        return TurnCoordinator(
+            SessionManager(
+                FilesystemConversationStateStore(config, ChatPlatform.SLACK),
+                virtualPathsFactory(config, ChatPlatform.SLACK),
+                SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                ProjectContexts(),
+            ),
+            TurnParticipation(config, DeterministicParticipationClassifier()) {
+                error("No model classification expected")
+            },
+            agent,
+            StubSkillsCatalog(),
+        )
     }
 
     private class SteeringScript {

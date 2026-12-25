@@ -3,6 +3,7 @@ package com.github.uncomplexco.sidekick.adapters.discord
 import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
@@ -37,7 +38,11 @@ internal data class DiscordMessageRoute(
     val threadId: String?,
     val starterMessageId: String?,
     val startedThread: ThreadChannel?,
-)
+) {
+    val destination: ChatDestination =
+        (threadId ?: starterMessageId)?.let { ChatDestination.Thread(projectChannel.id, it) }
+            ?: ChatDestination.Channel(projectChannel.id)
+}
 
 internal class DiscordPlatformService(
     private val jda: JDA,
@@ -111,18 +116,36 @@ internal class DiscordPlatformService(
     }
 
     private fun replyChannelResolver(route: DiscordMessageRoute): suspend () -> MessageChannel {
-        val starterMessageId = route.starterMessageId ?: return { route.sourceChannel }
+        val threadId =
+            when (val destination = route.destination) {
+                is ChatDestination.Channel -> return { route.projectChannel }
+                is ChatDestination.Thread -> destination.threadId
+            }
+        if (route.sourceChannel.id == threadId) return { route.sourceChannel }
         route.startedThread?.let { thread ->
             return { thread }
         }
 
+        // Discord assigns the starter message ID to the new thread.
         val mutex = Mutex()
         var resolvedThread: ThreadChannel? = null
         return {
             mutex.withLock {
                 resolvedThread
-                    ?: withContext(Dispatchers.IO) { createThread(route, starterMessageId) }
-                        .also { resolvedThread = it }
+                    ?: run {
+                        val thread =
+                            jda.getThreadChannelById(threadId)
+                                ?: run {
+                                    check(
+                                        route.threadId == null && route.starterMessageId == threadId
+                                    ) {
+                                        "Discord thread $threadId is not active or visible."
+                                    }
+                                    withContext(Dispatchers.IO) { createThread(route, threadId) }
+                                }
+                        resolvedThread = thread
+                        thread
+                    }
             }
         }
     }

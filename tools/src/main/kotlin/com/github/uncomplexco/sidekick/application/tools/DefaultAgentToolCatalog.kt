@@ -144,7 +144,7 @@ class DefaultAgentToolCatalog(
                         subagentRunner,
                         taskRecorder,
                         execution.turn,
-                        execution.chat.lifecycle,
+                        execution.chat.turn.lifecycle,
                         subagents.catalog().subagents,
                         execution.onSubagentCompleted,
                         bindTools = { child ->
@@ -152,7 +152,7 @@ class DefaultAgentToolCatalog(
                         },
                         subagentOutput =
                             if (execution.delegationDepth == 0 && !execution.turn.headless)
-                                execution.chat.lifecycle
+                                execution.chat.turn.lifecycle
                             else null,
                     )
                 )
@@ -185,7 +185,7 @@ class DefaultAgentToolCatalog(
                 } else emptyList()
             },
             ToolRegistration("mcp-auth", ToolAccess.ORCHESTRATOR_ONLY) {
-                mcpAuthTools.asTools(it.chat.delivery)
+                mcpAuthTools.asTools(it.chat.turn.delivery)
             },
         ) +
             sidekickToolProviders.flatMap { provider ->
@@ -227,7 +227,8 @@ class DefaultAgentToolCatalog(
                 .filter { orchestrator || it.access == ToolAccess.SHARED }
                 .flatMap { it.bind(context) } +
                 TodoTool(
-                    if (orchestrator && !context.turn.headless) context.chat.lifecycle else null
+                    if (orchestrator && !context.turn.headless) context.chat.turn.lifecycle
+                    else null
                 )
         val registry = ToolRegistry { tools(tools) }
         log.info(

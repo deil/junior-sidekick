@@ -1,61 +1,82 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.context.ProjectContexts
+import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
+import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.core.CreateAutomation
+import com.github.uncomplexco.sidekick.application.core.scheduledTrigger
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.slack.api.RequestConfigurator
-import com.slack.api.methods.MethodsClient
-import com.slack.api.methods.request.chat.ChatPostMessageRequest
-import com.slack.api.methods.response.chat.ChatPostMessageResponse
-import java.lang.reflect.Proxy
+import com.github.uncomplexco.sidekick.application.stats.AgentStats
+import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
+import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.automationFixture
+import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
+import com.github.uncomplexco.sidekick.usecases.RunAutomationUsecase
+import java.nio.file.Path
+import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 class AutomationSlackChatPlatformAdapterTest {
+    @TempDir lateinit var dir: Path
+
     @Test
-    fun `posts scheduled reply to channel root`() = runTest {
-        // Arrange
-        val requests = mutableListOf<ChatPostMessageRequest>()
-        val client = methodsClient(requests)
-        val adapter =
-            AutomationSlackChatPlatformAdapter(
-                slackPlatformForOutputTests(client, SidekickCoroutineScope(backgroundScope)),
-                "C123",
-                "USIDEKICK",
+    fun `posts scheduled reply at the root of the project external channel`() = runTest {
+        val fixture = automationFixture(dir, projectExternalRefId = "C999")
+        val config = fixture.config.apply { botUsername = "USIDEKICK" }
+        fixture.service.create(
+            "C123",
+            CreateAutomation("Report", null, "Run report", scheduledTrigger("* * * * *", "UTC")),
+        )
+        val run = fixture.service.claimDueRuns(Instant.parse("2024-01-01T00:00:00Z")).single()
+        val api = SlackActivityApi { 0L }
+        val coordinator =
+            TurnCoordinator(
+                SessionManager(
+                    FilesystemConversationStateStore(config, ChatPlatform.SLACK),
+                    virtualPathsFactory(config, ChatPlatform.SLACK),
+                    SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                    ProjectContexts(),
+                ),
+                TurnParticipation(config, DeterministicParticipationClassifier()) {
+                    error("No classification expected")
+                },
+                { _, _, _ ->
+                    TurnExecutionResult.Completed(
+                        AgentResponse("scheduled result"),
+                        AgentStats("normal", AgentUsageStats()),
+                    )
+                },
+                StubSkillsCatalog(),
+            )
+        val dispatcher =
+            SlackAutomationDispatcher(
+                slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope)),
+                config,
+                RunAutomationUsecase(
+                    coordinator,
+                    fixture.sessions,
+                    fixture.automationRuns,
+                    fixture.transactions,
+                ),
             )
 
-        // Act
-        adapter.delivery.deliver(AgentResponse("scheduled result"))
+        dispatcher.dispatch(run)
 
-        // Assert
-        assertEquals("C123", requests.single().channel)
-        assertEquals("scheduled result", requests.single().text)
-        assertNull(requests.single().threadTs)
+        val reply = api.replies.single()
+        assertEquals("C999", reply.channel)
+        assertEquals("scheduled result", reply.text)
+        assertNull(reply.threadTs)
+        assertEquals(emptyList(), api.calls)
     }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun methodsClient(requests: MutableList<ChatPostMessageRequest>): MethodsClient =
-        Proxy.newProxyInstance(
-            MethodsClient::class.java.classLoader,
-            arrayOf(MethodsClient::class.java),
-        ) { _, method, args ->
-            when (method.name) {
-                "chatPostMessage" -> {
-                    val configure =
-                        args!![0]
-                            as
-                            RequestConfigurator<
-                                ChatPostMessageRequest.ChatPostMessageRequestBuilder
-                            >
-                    requests += configure.configure(ChatPostMessageRequest.builder()).build()
-                    ChatPostMessageResponse().also {
-                        it.isOk = true
-                        it.ts = "1700000000.000"
-                    }
-                }
-
-                else -> error("Unexpected Slack method: ${method.name}")
-            }
-        } as MethodsClient
 }

@@ -112,11 +112,11 @@ class DiscordAdapterTest {
             gateway.edit(dm, api::edit)
             val ingress =
                 DiscordIngress(platform) { _, _, chat ->
-                    chat.lifecycle.begin()
-                    chat.lifecycle.reportStatus("Pending", "todos")
-                    chat.lifecycle.reportStatus("Completed", "todos")
-                    chat.delivery.deliver(AgentResponse("Done"))
-                    chat.lifecycle.end()
+                    chat.turn.lifecycle.begin()
+                    chat.turn.lifecycle.reportStatus("Pending", "todos")
+                    chat.turn.lifecycle.reportStatus("Completed", "todos")
+                    chat.turn.delivery.deliver(AgentResponse("Done"))
+                    chat.turn.lifecycle.end()
                 }
 
             // Act

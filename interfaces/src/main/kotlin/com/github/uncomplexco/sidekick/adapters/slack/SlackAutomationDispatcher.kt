@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
 import com.github.uncomplexco.sidekick.ports.AutomationDispatcher
 import com.github.uncomplexco.sidekick.usecases.RunAutomationUsecase
@@ -30,7 +31,7 @@ internal constructor(
             chat =
                 AutomationSlackChatPlatformAdapter(
                     slack,
-                    run.project.externalRefId,
+                    ChatDestination.Channel(run.project.externalRefId),
                     agentConfig.botUsername!!,
                 ),
         )

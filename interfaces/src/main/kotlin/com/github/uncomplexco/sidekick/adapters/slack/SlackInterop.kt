@@ -8,8 +8,9 @@ import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -62,9 +63,7 @@ internal data class SlackMessageRoute(
     val messageTs: String,
     val botUserId: String,
     val botId: String?,
-) {
-    val replyThread = ChatThreadId(conversation.threadId ?: messageTs, conversation.isThread)
-}
+)
 
 internal fun EventContext.messageRoute(conversation: ChatConversationId, messageTs: String) =
     SlackMessageRoute(conversation, messageTs, botUserId, botId ?: authTestResponse?.botId)
@@ -75,9 +74,15 @@ internal class SlackChatPlatformAdapter(
 ) : SlackBackedChatPlatformAdapter {
     override val botUsername: String = route.botUserId
     override val slackApiClient: SlackApiClient = slack.lookups
-    private val output = SlackTurnOutput(slack, route.conversation.channelId, route.replyThread)
-    override val lifecycle: TurnLifecycle = output
-    override val delivery: ResponseDelivery = output
+    private val output =
+        SlackTurnOutput(
+            slack,
+            ChatDestination.Thread(
+                route.conversation.channelId,
+                route.conversation.threadId ?: route.messageTs,
+            ),
+        )
+    override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
         slack.loadHistory(route, conversationId)
@@ -96,14 +101,15 @@ internal class SlackChatPlatformAdapter(
 
 internal class SlackTurnOutput(
     private val slack: SlackPlatformService,
-    private val channelId: String,
-    private val threadId: ChatThreadId?,
+    destination: ChatDestination,
 ) : TurnLifecycle, ResponseDelivery {
     private class Activity(var renewal: Job? = null)
 
     private val statusLock = Any()
     private var activity: Activity? = null
-    private val messages = slack.progressMessages(channelId, threadId?.threadTs)
+    private val channelId = destination.channelId
+    private val threadTs = (destination as? ChatDestination.Thread)?.threadId
+    private val messages = slack.progressMessages(channelId, threadTs)
 
     override fun begin() {
         synchronized(statusLock) {
@@ -116,7 +122,7 @@ internal class SlackTurnOutput(
     override fun progress(text: String?) {
         synchronized(statusLock) {
             val current = activity ?: return
-            if (threadId == null) return
+            if (threadTs == null) return
 
             if (current.renewal == null) {
                 val job =
@@ -187,8 +193,7 @@ internal class SlackTurnOutput(
     ): PublishedMessage = slack.deliver(channelId, messages.threadTs, response, metadata)
 
     private fun setStatus(status: String) {
-        val targetThread = threadId ?: return
-        slack.setStatus(channelId, targetThread.threadTs, status)
+        slack.setStatus(channelId, threadTs ?: return, status)
     }
 
     private fun updateReaction(message: IncomingMessage, reaction: String, add: Boolean) {
@@ -220,10 +225,7 @@ internal class SlackPlatformService(
     suspend fun loadHistory(
         route: SlackMessageRoute,
         conversationId: ConversationId,
-    ): List<ChatMessage> {
-        if (!route.conversation.isThread) return emptyList()
-        return loadThreadHistory(client, route, conversationId, fileIngestor, lookups)
-    }
+    ): List<ChatMessage> = loadThreadHistory(client, route, conversationId, fileIngestor, lookups)
 
     suspend fun ingestFiles(
         conversationId: ConversationId,

@@ -26,7 +26,11 @@ data class CommittedAutomationRun(
     val finishedAt: Instant?,
 )
 
-class AutomationFixture(val config: AgentConfig, clock: Clock = Clock.systemUTC()) {
+class AutomationFixture(
+    val config: AgentConfig,
+    clock: Clock = Clock.systemUTC(),
+    projectExternalRefId: String = "C123",
+) {
     private val configuration = SqliteConfiguration()
     private val source = configuration.sidekickDataSource(config)
     private val jdbc = configuration.sidekickJdbcClient(source)
@@ -35,7 +39,7 @@ class AutomationFixture(val config: AgentConfig, clock: Clock = Clock.systemUTC(
 
     init {
         projectRepository.addIfAbsent(
-            Project("C123", ChatPlatform.SLACK, "C123", "C123", Instant.EPOCH)
+            Project("C123", ChatPlatform.SLACK, "C123", projectExternalRefId, Instant.EPOCH)
         )
         projectRepository.addIfAbsent(
             Project("C456", ChatPlatform.SLACK, "C456", "C456", Instant.EPOCH)
@@ -94,10 +98,15 @@ class AutomationFixture(val config: AgentConfig, clock: Clock = Clock.systemUTC(
             .orElse(null)
 }
 
-fun automationFixture(root: Path, clock: Clock = Clock.systemUTC()): AutomationFixture =
+fun automationFixture(
+    root: Path,
+    clock: Clock = Clock.systemUTC(),
+    projectExternalRefId: String = "C123",
+): AutomationFixture =
     AutomationFixture(
         AgentConfig("Test", root.resolve("state").toString(), root.resolve("workspace").toString()),
         clock,
+        projectExternalRefId,
     )
 
 fun testAutomation(uid: Int = 32, instructions: String = "Run the report"): Automation =

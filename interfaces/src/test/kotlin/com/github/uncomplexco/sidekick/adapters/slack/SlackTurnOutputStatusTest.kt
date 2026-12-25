@@ -1,7 +1,8 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import java.io.IOException
@@ -27,8 +28,7 @@ class SlackTurnOutputStatusTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -52,9 +52,9 @@ class SlackTurnOutputStatusTest {
         val api = SlackActivityApi { 0 }
         val platform =
             slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
-        val thread = ChatThreadId(THREAD, true)
-        val first = SlackTurnOutput(platform, CHANNEL, thread)
-        val second = SlackTurnOutput(platform, CHANNEL, thread)
+        val thread = ChatDestination.Thread(CHANNEL, THREAD)
+        val first = SlackTurnOutput(platform, thread)
+        val second = SlackTurnOutput(platform, thread)
         val firstPosted = CompletableDeferred<Unit>()
         val secondEnded = CompletableDeferred<Unit>()
         val firstTurn = launch {
@@ -85,7 +85,11 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(
+                api.client,
+                ChatDestination.Channel(CHANNEL),
+                SidekickCoroutineScope(backgroundScope),
+            )
         output.begin()
         api.rejectPosts = true
         output.reportStatus("Searching")
@@ -110,7 +114,11 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(
+                api.client,
+                ChatDestination.Channel(CHANNEL),
+                SidekickCoroutineScope(backgroundScope),
+            )
         output.begin()
         api.postError = IOException("Unavailable")
         output.reportStatus("Searching")
@@ -130,7 +138,11 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(
+                api.client,
+                ChatDestination.Channel(CHANNEL),
+                SidekickCoroutineScope(backgroundScope),
+            )
         output.begin()
         output.reportStatus("Searching")
         api.rejectEdits = true
@@ -156,7 +168,11 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+            slackTurnOutput(
+                api.client,
+                ChatDestination.Channel(CHANNEL),
+                SidekickCoroutineScope(backgroundScope),
+            )
         output.begin()
         output.reportStatus("Searching")
         api.editError = IOException("Unavailable")
@@ -180,8 +196,7 @@ class SlackTurnOutputStatusTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -205,7 +220,11 @@ class SlackTurnOutputStatusTest {
             // Arrange
             val api = SlackActivityApi { 0 }
             val output =
-                slackTurnOutput(api.client, CHANNEL, null, SidekickCoroutineScope(backgroundScope))
+                slackTurnOutput(
+                    api.client,
+                    ChatDestination.Channel(CHANNEL),
+                    SidekickCoroutineScope(backgroundScope),
+                )
             output.begin()
             output.reportStatus("Investigating")
 
@@ -225,12 +244,15 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, false),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackChatPlatformAdapter(
+                    slackPlatformForOutputTests(
+                        api.client,
+                        SidekickCoroutineScope(backgroundScope),
+                    ),
+                    SlackMessageRoute(ChatConversationId(CHANNEL), THREAD, "USIDEKICK", null),
+                )
+                .turn
+                .lifecycle
         output.begin()
 
         // Act
@@ -248,8 +270,7 @@ class SlackTurnOutputStatusTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -271,8 +292,7 @@ class SlackTurnOutputStatusTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()

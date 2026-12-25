@@ -5,6 +5,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -61,8 +62,7 @@ class StubChatAdapter(
                 return PublishedMessage("reply", 1000)
             }
         }
-    override val lifecycle: TurnLifecycle = output
-    override val delivery: ResponseDelivery = output
+    override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> {
         historyRequests += conversationId

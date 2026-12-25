@@ -824,16 +824,19 @@ class ReceiveChatMessageUsecaseTest {
         val attemptedReplies = mutableListOf<String>()
         val failingAckChat =
             object : ChatPlatformAdapter by base {
-                override val delivery =
-                    object : ResponseDelivery {
-                        override suspend fun deliver(
-                            response: AgentResponse,
-                            metadata: ResponseMetadata,
-                        ): PublishedMessage {
-                            attemptedReplies += response.text
-                            error("Slack unreachable")
-                        }
-                    }
+                override val turn =
+                    base.turn.copy(
+                        delivery =
+                            object : ResponseDelivery {
+                                override suspend fun deliver(
+                                    response: AgentResponse,
+                                    metadata: ResponseMetadata,
+                                ): PublishedMessage {
+                                    attemptedReplies += response.text
+                                    error("Slack unreachable")
+                                }
+                            }
+                    )
             }
 
         // Act
@@ -863,13 +866,16 @@ class ReceiveChatMessageUsecaseTest {
         val base = StubChatAdapter()
         val cancellingAckChat =
             object : ChatPlatformAdapter by base {
-                override val delivery =
-                    object : ResponseDelivery {
-                        override suspend fun deliver(
-                            response: AgentResponse,
-                            metadata: ResponseMetadata,
-                        ): PublishedMessage = throw CancellationException("cancelled ack")
-                    }
+                override val turn =
+                    base.turn.copy(
+                        delivery =
+                            object : ResponseDelivery {
+                                override suspend fun deliver(
+                                    response: AgentResponse,
+                                    metadata: ResponseMetadata,
+                                ): PublishedMessage = throw CancellationException("cancelled ack")
+                            }
+                    )
             }
 
         // Act / Assert

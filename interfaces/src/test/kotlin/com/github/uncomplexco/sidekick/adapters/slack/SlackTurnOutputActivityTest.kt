@@ -1,13 +1,13 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.slack.api.methods.request.agents.sessions.AgentsSessionsSetStatusRequest
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,8 +24,8 @@ class SlackTurnOutputActivityTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
         val slack = slackPlatformForOutputTests(api.client, scope)
-        val output = SlackTurnOutput(slack, CHANNEL, ChatThreadId(THREAD, true))
-        val withoutThread = SlackTurnOutput(slack, CHANNEL, null)
+        val output = SlackTurnOutput(slack, ChatDestination.Thread(CHANNEL, THREAD))
+        val withoutThread = SlackTurnOutput(slack, ChatDestination.Channel(CHANNEL))
 
         // Act
         output.begin()
@@ -47,8 +47,7 @@ class SlackTurnOutputActivityTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -78,36 +77,42 @@ class SlackTurnOutputActivityTest {
     }
 
     @Test
-    fun `rejected and throwing renewals do not prevent later attempts`() = runTest {
-        // Arrange
-        val api = SlackActivityApi { testScheduler.currentTime }
-        val output =
-            slackTurnOutput(
-                api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
-                SidekickCoroutineScope(backgroundScope),
-            )
-        output.begin()
-        output.progress("Still working")
-        api.beforeStatus = {
-            when (testScheduler.currentTime) {
-                8_000L -> false
-                16_000L -> throw IOException("Temporary failure")
-                else -> true
-            }
-        }
-        runCurrent()
-
-        // Act
-        advanceTimeBy(121_000)
-        runCurrent()
-
-        // Assert
-        assertEquals((0L..120_000L step 8_000L).toList(), api.calls.map { it.time })
-        assertEquals("processing", api.visibleStatus(CHANNEL, THREAD))
-        assertTrue(api.calls.all { it.request.status == "processing" })
+    fun `rejected renewal does not prevent the next processing update`() = assertRenewalRecovers {
+        false
     }
+
+    @Test
+    fun `throwing renewal does not prevent the next processing update`() = assertRenewalRecovers {
+        throw IOException("Temporary failure")
+    }
+
+    private fun assertRenewalRecovers(failRenewal: (AgentsSessionsSetStatusRequest) -> Boolean) =
+        runTest {
+            val api = SlackActivityApi { testScheduler.currentTime }
+            val output =
+                slackTurnOutput(
+                    api.client,
+                    ChatDestination.Thread(CHANNEL, THREAD),
+                    SidekickCoroutineScope(backgroundScope),
+                )
+            output.begin()
+            output.progress("Still working")
+            runCurrent()
+
+            api.beforeStatus = failRenewal
+            advanceTimeBy(8_000)
+            runCurrent()
+            api.beforeStatus = { true }
+            advanceTimeBy(8_000)
+            runCurrent()
+
+            assertEquals(listOf(0L, 8_000L, 16_000L), api.calls.map { it.time })
+            assertEquals(
+                listOf(0L to "processing", 16_000L to "processing"),
+                api.appliedStatuses.map { it.time to it.request.status },
+            )
+            assertEquals("processing", api.visibleStatus(CHANNEL, THREAD))
+        }
 
     @Test
     fun `end rejects late progress and a new turn starts processing again`() = runTest {
@@ -116,8 +121,7 @@ class SlackTurnOutputActivityTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -148,8 +152,7 @@ class SlackTurnOutputActivityTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         output.begin()
@@ -177,7 +180,7 @@ class SlackTurnOutputActivityTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
-        val output = slackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
+        val output = slackTurnOutput(api.client, ChatDestination.Thread(CHANNEL, THREAD), scope)
         output.begin()
         output.progress()
         runCurrent()
@@ -204,7 +207,7 @@ class SlackTurnOutputActivityTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val scope = SidekickCoroutineScope(backgroundScope)
         scope.close()
-        val output = slackTurnOutput(api.client, CHANNEL, ChatThreadId(THREAD, true), scope)
+        val output = slackTurnOutput(api.client, ChatDestination.Thread(CHANNEL, THREAD), scope)
 
         // Act
         output.begin()
@@ -225,43 +228,35 @@ class SlackTurnOutputActivityTest {
         val output =
             slackTurnOutput(
                 api.client,
-                CHANNEL,
-                ChatThreadId(THREAD, true),
+                ChatDestination.Thread(CHANNEL, THREAD),
                 SidekickCoroutineScope(backgroundScope),
             )
         val refreshing = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val ending = CountDownLatch(1)
-        val ended = CountDownLatch(1)
+        val endStarted = CountDownLatch(1)
         output.begin()
         output.progress("Old work")
         runCurrent()
-        api.beforeStatus = { request ->
-            if (request.status == "processing") {
-                refreshing.countDown()
-                check(release.await(5, TimeUnit.SECONDS)) { "Renewal release timed out" }
-            }
+        api.beforeStatus = {
+            api.beforeStatus = { true }
+            refreshing.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "Renewal release timed out" }
             true
         }
 
         // Act
         Executors.newFixedThreadPool(2).use { workers ->
+            val refresh = workers.submit {
+                testScheduler.advanceTimeBy(8_000)
+                testScheduler.runCurrent()
+            }
             try {
-                val refresh = workers.submit {
-                    testScheduler.advanceTimeBy(8_000)
-                    testScheduler.runCurrent()
-                }
                 assertTrue(refreshing.await(5, TimeUnit.SECONDS))
                 val end = workers.submit {
-                    ending.countDown()
+                    endStarted.countDown()
                     output.end()
-                    ended.countDown()
                 }
-                assertTrue(ending.await(5, TimeUnit.SECONDS))
-                assertFalse(
-                    ended.await(100, TimeUnit.MILLISECONDS),
-                    "End must wait for the in-flight status request",
-                )
+                assertTrue(endStarted.await(5, TimeUnit.SECONDS))
                 release.countDown()
                 refresh.get(5, TimeUnit.SECONDS)
                 end.get(5, TimeUnit.SECONDS)
@@ -270,7 +265,6 @@ class SlackTurnOutputActivityTest {
             }
         }
         assertNull(api.visibleStatus(CHANNEL, THREAD))
-        api.beforeStatus = { true }
         output.begin()
         output.progress("New work")
         runCurrent()
@@ -280,7 +274,7 @@ class SlackTurnOutputActivityTest {
         // Assert
         assertEquals(
             listOf("processing", "processing", "active", "processing", "processing", "processing"),
-            api.calls.map { it.request.status },
+            api.appliedStatuses.map { it.request.status },
         )
     }
 

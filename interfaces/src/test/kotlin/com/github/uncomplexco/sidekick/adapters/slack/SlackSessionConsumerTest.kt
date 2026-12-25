@@ -125,13 +125,13 @@ class SlackSessionConsumerTest {
         val firstRoot = "1700000110.000"
         val secondRoot = "1700000111.000"
         SlackSubsystemHarness(dir) { session, _, chat, inbox ->
-                chat.lifecycle.begin()
+                chat.turn.lifecycle.begin()
                 try {
-                    chat.lifecycle.reportStatus("Starting ${session.threadId}")
-                    chat.lifecycle.reportStatus("Working ${session.threadId}")
+                    chat.turn.lifecycle.reportStatus("Starting ${session.threadId}")
+                    chat.turn.lifecycle.reportStatus("Working ${session.threadId}")
                     turns.run(chat, inbox)
                 } finally {
-                    chat.lifecycle.end()
+                    chat.turn.lifecycle.end()
                 }
             }
             .use { slack ->
@@ -294,7 +294,7 @@ class SlackSessionConsumerTest {
         suspend fun run(chat: ChatPlatformAdapter, inbox: SteeringInbox) {
             val turn = RunningTurn(inbox)
             started.send(turn)
-            chat.delivery.deliver(AgentResponse(turn.answer.await()))
+            chat.turn.delivery.deliver(AgentResponse(turn.answer.await()))
             turn.replied.complete(Unit)
         }
 

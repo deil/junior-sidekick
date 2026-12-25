@@ -15,15 +15,16 @@ internal suspend fun loadThreadHistory(
     fileIngestor: SlackFileIngestor,
     slackApiClient: SlackApiClient,
 ): List<ChatMessage> {
+    val threadTs = route.conversation.threadId ?: return emptyList()
     val response = client.conversationsReplies { req ->
         req.channel(route.conversation.channelId)
-        req.ts(route.replyThread.threadTs)
+        req.ts(threadTs)
     }
 
     if (!response.isOk) {
         Loggers.SLACK.warn(
             "Slack thread history load rejected for {} in {}",
-            route.replyThread.threadTs,
+            threadTs,
             route.conversation.channelId,
         )
         return emptyList()
@@ -68,7 +69,7 @@ internal suspend fun loadThreadHistory(
     Loggers.SLACK.info(
         "Loaded {} Slack history messages for thread {} in {}",
         messages.size,
-        route.replyThread.threadTs,
+        threadTs,
         route.conversation.channelId,
     )
     return messages

@@ -1,6 +1,6 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.SubagentProgress
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TodoProgress
@@ -28,8 +28,7 @@ class SlackSubagentProgressTest {
         val output =
             slackTurnOutput(
                 api.client,
-                "C123",
-                ChatThreadId("1700000000.000", true),
+                ChatDestination.Thread("C123", "1700000000.000"),
                 SidekickCoroutineScope(backgroundScope),
             )
         val tool = TodoTool(output)

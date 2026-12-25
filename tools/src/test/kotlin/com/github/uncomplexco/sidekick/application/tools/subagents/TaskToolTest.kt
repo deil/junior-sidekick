@@ -14,6 +14,7 @@ import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
@@ -389,13 +390,13 @@ class TaskToolTest {
         chat: RecordingChatPlatform = RecordingChatPlatform(),
         onUsage: (AgentUsageStats) -> Unit = {},
         bindTools: suspend (TurnContext) -> ToolRegistry = { ToolRegistry.EMPTY },
-        subagentOutput: TurnLifecycle? = chat.lifecycle,
+        subagentOutput: TurnLifecycle? = chat.turn.lifecycle,
     ): TaskTool =
         TaskTool(
             runner = runner,
             taskRecorder = persistence.taskRecorder,
             ctx = turnContext(tempDir),
-            activityReporter = chat.lifecycle,
+            activityReporter = chat.turn.lifecycle,
             availableSubagents = availableSubagents,
             onSubagentCompleted = onUsage,
             bindTools = bindTools,
@@ -427,8 +428,7 @@ private class RecordingChatPlatform : ChatPlatformAdapter {
 
             override suspend fun markFailed(message: IncomingMessage) = Unit
         }
-    override val lifecycle: TurnLifecycle = output
-    override val delivery: ResponseDelivery = output
+    override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
         emptyList()

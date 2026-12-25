@@ -2,7 +2,7 @@ package com.github.uncomplexco.sidekick.adapters.slack
 
 import ai.koog.agents.core.tools.ToolRegistry
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatThreadId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.TodoProgress
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -32,8 +32,7 @@ class SlackTaskProgressTest {
             val output =
                 slackTurnOutput(
                     api.client,
-                    "C123",
-                    ChatThreadId("1700000000.000", true),
+                    ChatDestination.Thread("C123", "1700000000.000"),
                     SidekickCoroutineScope(backgroundScope),
                 )
             val task =
