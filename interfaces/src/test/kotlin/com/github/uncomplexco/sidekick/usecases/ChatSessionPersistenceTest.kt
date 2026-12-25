@@ -305,7 +305,7 @@ class ChatSessionPersistenceTest {
         val fixture = Fixture(dir, platform)
         val ingress =
             fixture.ingress(
-                AgentTurnExecutor { _, _, _ -> fail("Ignored input reached the agent") }
+                AgentTurnExecutor { _, _, _, _ -> fail("Ignored input reached the agent") }
             )
         val chat = StubChatAdapter()
         val command =
@@ -341,7 +341,7 @@ class ChatSessionPersistenceTest {
                 fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
             val chat = StubChatAdapter()
             val ingress =
-                fixture.ingress(AgentTurnExecutor { _, _, _ -> fail("Passive input ran") })
+                fixture.ingress(AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
 
             val result = ingress.run(threadInput(platform, chat, "passive", "What happened next?"))
 
@@ -361,7 +361,7 @@ class ChatSessionPersistenceTest {
             val chat = threadChat()
             val ingress =
                 fixture.ingress(
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         assertEquals(
                             listOf("legacy"),
                             turn.context.conversation.history.messages.map { it.id },
@@ -441,7 +441,7 @@ class ChatSessionPersistenceTest {
             )
             val resume =
                 fixture.ingress(
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         val history = turn.context.conversation.history.messages
                         assertEquals(listOf("mention", "reply"), history.map { it.id })
                         answer("Resumed")
@@ -498,7 +498,7 @@ class ChatSessionPersistenceTest {
         val priorKoogHistories = mutableListOf<List<Message>>()
         val ingress =
             fixture.ingress(
-                AgentTurnExecutor { turn, _, _ ->
+                AgentTurnExecutor { turn, _, _, _ ->
                     priorTranscripts += turn.context.conversation.history.messages.map { it.text }
                     priorKoogHistories +=
                         ConversationStateChatHistoryProvider(fixture.store)
@@ -628,7 +628,8 @@ class ChatSessionPersistenceTest {
         runBlocking {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
             val chat = StubChatAdapter(channels = emptyMap())
-            val ingress = fixture.ingress(AgentTurnExecutor { _, _, _ -> fail("Discovery failed") })
+            val ingress =
+                fixture.ingress(AgentTurnExecutor { _, _, _, _ -> fail("Discovery failed") })
 
             val result = ingress.run(firstMention(ChatPlatform.SLACK, chat))
 
@@ -806,7 +807,7 @@ class ChatSessionPersistenceTest {
             Files.writeString(settings, """{"intelligenceLevel":"NORMAL","subscribed":true}""")
         }
 
-        fun replyingIngress() = ingress(AgentTurnExecutor { _, _, _ -> answer("Answer") })
+        fun replyingIngress() = ingress(AgentTurnExecutor { _, _, _, _ -> answer("Answer") })
 
         fun userMessageIds(conversation: ConversationId) =
             store
@@ -850,7 +851,7 @@ class ChatSessionPersistenceTest {
                     WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
                 )
             return ingress(
-                AgentTurnExecutor { turn, adapter, steering ->
+                AgentTurnExecutor { turn, adapter, chatTurn, steering ->
                     Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
                         withContext(dispatcher) {
                             mockStatic(
@@ -863,7 +864,7 @@ class ChatSessionPersistenceTest {
                                         .`when`<PromptExecutor> { koog.openRouterExecutor() }
                                         .thenReturn(model)
                                     yield()
-                                    agent.execute(turn, adapter, steering)
+                                    agent.execute(turn, adapter, chatTurn, steering)
                                 }
                         }
                     }

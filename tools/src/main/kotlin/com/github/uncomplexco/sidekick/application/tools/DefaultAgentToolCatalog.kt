@@ -113,7 +113,9 @@ class DefaultAgentToolCatalog(
             },
             ToolRegistration("discord-history", ToolAccess.SHARED) {
                 val chat = it.chat
-                if (chat is DiscordBackedChatPlatformAdapter) discordTools(chat) else emptyList()
+                if (chat is DiscordBackedChatPlatformAdapter) {
+                    discordTools(chat, checkNotNull(it.turn.chatChannelId))
+                } else emptyList()
             },
             ToolRegistration("slack-read", ToolAccess.SHARED) {
                 val chat = it.chat
@@ -144,7 +146,7 @@ class DefaultAgentToolCatalog(
                         subagentRunner,
                         taskRecorder,
                         execution.turn,
-                        execution.chat.turn.lifecycle,
+                        execution.chatTurn.lifecycle,
                         subagents.catalog().subagents,
                         execution.onSubagentCompleted,
                         bindTools = { child ->
@@ -152,7 +154,7 @@ class DefaultAgentToolCatalog(
                         },
                         subagentOutput =
                             if (execution.delegationDepth == 0 && !execution.turn.headless)
-                                execution.chat.turn.lifecycle
+                                execution.chatTurn.lifecycle
                             else null,
                     )
                 )
@@ -185,7 +187,7 @@ class DefaultAgentToolCatalog(
                 } else emptyList()
             },
             ToolRegistration("mcp-auth", ToolAccess.ORCHESTRATOR_ONLY) {
-                mcpAuthTools.asTools(it.chat.turn.delivery)
+                mcpAuthTools.asTools(it.chatTurn.delivery)
             },
         ) +
             sidekickToolProviders.flatMap { provider ->
@@ -227,8 +229,7 @@ class DefaultAgentToolCatalog(
                 .filter { orchestrator || it.access == ToolAccess.SHARED }
                 .flatMap { it.bind(context) } +
                 TodoTool(
-                    if (orchestrator && !context.turn.headless) context.chat.turn.lifecycle
-                    else null
+                    if (orchestrator && !context.turn.headless) context.chatTurn.lifecycle else null
                 )
         val registry = ToolRegistry { tools(tools) }
         log.info(

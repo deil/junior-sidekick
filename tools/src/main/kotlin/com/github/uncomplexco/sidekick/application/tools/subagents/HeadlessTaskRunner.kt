@@ -10,10 +10,7 @@ import com.github.uncomplexco.sidekick.application.agent.onWorkCreated
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatMessage
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
-import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
@@ -80,7 +77,9 @@ class HeadlessTaskRunner(
                     headless = true,
                 )
             val registry =
-                tools.bindDelegate(ToolExecutionContext(turn, HeadlessChat, attachments) {})
+                tools.bindDelegate(
+                    ToolExecutionContext(turn, null, HeadlessOutput.turn, attachments) {}
+                )
             val koogRunId = RunId(conversationId, runId)
             val sessionUid = koogRunId.sessionId(runId)
 
@@ -114,9 +113,8 @@ class HeadlessTaskRunner(
         )
     }
 
-    private object HeadlessChat : ChatPlatformAdapter, TurnLifecycle, ResponseDelivery {
-        override val botUsername = "sidekick"
-        override val turn = ChatTurn(delivery = this, lifecycle = this)
+    private object HeadlessOutput : TurnLifecycle, ResponseDelivery {
+        val turn = ChatTurn(delivery = this, lifecycle = this)
 
         override fun begin() = Unit
 
@@ -129,14 +127,6 @@ class HeadlessTaskRunner(
         override suspend fun markCompleted(message: IncomingMessage) = Unit
 
         override suspend fun markFailed(message: IncomingMessage) = Unit
-
-        override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-            emptyList()
-
-        override suspend fun ingestFiles(
-            conversationId: ConversationId,
-            files: List<IncomingChatFile>,
-        ) = emptyList<IncomingChatFile>()
 
         override suspend fun deliver(response: AgentResponse, metadata: ResponseMetadata): Nothing =
             error("Headless tasks cannot post to chat")

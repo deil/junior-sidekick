@@ -247,7 +247,7 @@ class DiscordRoutingTest {
         ingress.receive(mention("200", parent, source = gateway.thread("300")))
         val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
-        val page = chat.loadChannelHistory(10, null)
+        val page = chat.loadChannelHistory("100", 10, null)
 
         assertEquals("100", page.channelId)
         assertEquals(listOf("Parent history"), page.messages.map { it.text })
@@ -261,10 +261,26 @@ class DiscordRoutingTest {
 
         val error =
             assertFailsWith<IllegalArgumentException> {
-                chat.loadThreadHistory("300", 10, null)
+                chat.loadThreadHistory("100", "300", 10, null)
             }
 
         assertEquals("Discord thread 300 is not active or visible.", error.message)
+    }
+
+    @Test
+    fun `thread history loads a thread under the explicit project channel`() = runBlocking {
+        val parent = gateway.guildChannel("100")
+        val thread = gateway.thread("300")
+        gateway.registerThread(thread, parent)
+        gateway.history(thread, gateway.historyMessage("400", "Thread history"))
+        ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
+
+        val page = chat.loadThreadHistory("100", "300", 10, null)
+
+        assertEquals("100", page.channelId)
+        assertEquals("300", page.threadId)
+        assertEquals(listOf("Thread history"), page.messages.map { it.text })
     }
 
     @Test
@@ -279,10 +295,23 @@ class DiscordRoutingTest {
 
         val error =
             assertFailsWith<IllegalArgumentException> {
-                chat.loadThreadHistory("300", 10, null)
+                chat.loadThreadHistory("100", "300", 10, null)
             }
 
         assertEquals("Discord thread 300 is not in channel 100.", error.message)
+    }
+
+    @Test
+    fun `channel history rejects a scope outside the per-message adapter project`() = runBlocking {
+        val parent = gateway.guildChannel("100")
+        gateway.history(parent, gateway.historyMessage("600", "Parent history"))
+        ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
+
+        val error =
+            assertFailsWith<IllegalArgumentException> { chat.loadChannelHistory("101", 10, null) }
+
+        assertEquals("Discord channel 101 is outside this adapter's project.", error.message)
     }
 
     private fun mention(id: String, parent: MessageChannel, source: ThreadChannel) =

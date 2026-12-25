@@ -59,15 +59,29 @@ internal class DiscordChatPlatformAdapter(
         }
 
     override suspend fun loadChannelHistory(
+        projectChannelId: String,
         limit: Int,
         cursor: String?,
-    ): DiscordChannelHistoryPage = platform.loadChannelHistory(route, limit, cursor)
+    ): DiscordChannelHistoryPage {
+        requireProjectChannel(projectChannelId)
+        return platform.loadChannelHistory(route.projectChannel, limit, cursor)
+    }
 
     override suspend fun loadThreadHistory(
+        projectChannelId: String,
         threadId: String,
         limit: Int,
         cursor: String?,
-    ): DiscordThreadHistoryPage = platform.loadThreadHistory(route, threadId, limit, cursor)
+    ): DiscordThreadHistoryPage {
+        requireProjectChannel(projectChannelId)
+        return platform.loadThreadHistory(projectChannelId, threadId, limit, cursor)
+    }
+
+    private fun requireProjectChannel(projectChannelId: String) {
+        require(projectChannelId == route.projectChannel.id) {
+            "Discord channel $projectChannelId is outside this adapter's project."
+        }
+    }
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,

@@ -27,6 +27,7 @@ import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -73,6 +74,7 @@ class SidekickAgent(
     override suspend fun execute(
         turn: RecordedTurn,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         steer: AgentSteering,
     ): TurnExecutionResult {
         val ctx = turn.context
@@ -96,7 +98,9 @@ class SidekickAgent(
         try {
             val toolRegistry =
                 toolCatalog.bindOrchestrator(
-                    ToolExecutionContext(ctxWithMcp, chat, replyAttachments) { usage += it }
+                    ToolExecutionContext(ctxWithMcp, chat, chatTurn, replyAttachments) {
+                        usage += it
+                    }
                 )
             val aiModelProfile = koogConfig.profile(ctx.aiModelProfile)
 

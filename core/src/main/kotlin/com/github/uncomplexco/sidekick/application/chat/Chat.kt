@@ -55,11 +55,13 @@ interface SlackBackedChatPlatformAdapter : ChatPlatformAdapter {
 
 interface DiscordBackedChatPlatformAdapter : ChatPlatformAdapter {
     suspend fun loadChannelHistory(
+        projectChannelId: String,
         limit: Int,
         cursor: String?,
     ): DiscordChannelHistoryPage
 
     suspend fun loadThreadHistory(
+        projectChannelId: String,
         threadId: String,
         limit: Int,
         cursor: String?,

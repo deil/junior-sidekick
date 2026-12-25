@@ -51,7 +51,7 @@ class AutomationSlackChatPlatformAdapterTest {
                 TurnParticipation(config, DeterministicParticipationClassifier()) {
                     error("No classification expected")
                 },
-                { _, _, _ ->
+                { _, _, _, _ ->
                     TurnExecutionResult.Completed(
                         AgentResponse("scheduled result"),
                         AgentStats("normal", AgentUsageStats()),

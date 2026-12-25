@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick.application.agent
 
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
@@ -11,6 +12,7 @@ fun interface AgentTurnExecutor {
     suspend fun execute(
         turn: RecordedTurn,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         steer: AgentSteering,
     ): TurnExecutionResult
 }

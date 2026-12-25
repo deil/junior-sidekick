@@ -91,14 +91,14 @@ internal class DiscordPlatformService(
     ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)
 
     suspend fun loadChannelHistory(
-        route: DiscordMessageRoute,
+        projectChannel: MessageChannel,
         limit: Int,
         cursor: String?,
     ): DiscordChannelHistoryPage =
-        route.projectChannel.loadDiscordHistoryPage(route.projectChannel.id, limit, cursor)
+        projectChannel.loadDiscordHistoryPage(projectChannel.id, limit, cursor)
 
     suspend fun loadThreadHistory(
-        route: DiscordMessageRoute,
+        projectChannelId: String,
         threadId: String,
         limit: Int,
         cursor: String?,
@@ -107,7 +107,6 @@ internal class DiscordPlatformService(
             requireNotNull(jda.getThreadChannelById(threadId)) {
                 "Discord thread $threadId is not active or visible."
             }
-        val projectChannelId = route.projectChannel.id
         require(thread.parentChannel.id == projectChannelId) {
             "Discord thread $threadId is not in channel $projectChannelId."
         }

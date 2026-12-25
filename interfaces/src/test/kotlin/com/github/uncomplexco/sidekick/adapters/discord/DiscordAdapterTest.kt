@@ -612,7 +612,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _ ->
+                        AgentTurnExecutor { turn, _, _, _ ->
                             assertEquals("hello", turn.messages.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("hello from Sidekick"),
@@ -703,7 +703,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _ ->
+                        AgentTurnExecutor { turn, _, _, _ ->
                             assertEquals("hello <@999>", turn.messages.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild reply"),
@@ -812,7 +812,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, steer ->
+                        AgentTurnExecutor { turn, _, _, steer ->
                             seenTurns += turns.next()(turn, steer).messages.map { it.id }
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild answer"),
@@ -931,7 +931,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { _, _, _ ->
+                        AgentTurnExecutor { _, _, _, _ ->
                             TurnExecutionResult.Completed(
                                 AgentResponse("dm answer"),
                                 AgentStats("normal", AgentUsageStats()),

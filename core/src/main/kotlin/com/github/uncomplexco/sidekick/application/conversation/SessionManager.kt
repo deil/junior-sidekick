@@ -46,6 +46,7 @@ class SessionManager(
         files: List<IncomingChatFile>,
         project: ProjectContext,
         headless: Boolean = false,
+        chatChannelId: String = conversationId.channelId,
     ): RecordedTurn =
         store.withSessionLock(conversationId) {
             val chronologicalMessages = messages.sortedBy { it.createdAtMs }
@@ -79,6 +80,7 @@ class SessionManager(
                         sessionFiles = state.files,
                         aiModelProfile = state.aiModel,
                         headless = headless,
+                        chatChannelId = chatChannelId,
                     ),
                 messages = messages,
             )

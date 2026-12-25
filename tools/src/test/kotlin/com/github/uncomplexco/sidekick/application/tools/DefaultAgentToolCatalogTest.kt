@@ -11,6 +11,9 @@ import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.chat.SlackUserInfoResponse
 import com.github.uncomplexco.sidekick.application.chat.SlackUserProfile
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.tools.discord.DiscordChannelHistoryResult
+import com.github.uncomplexco.sidekick.application.tools.discord.DiscordThreadHistoryResult
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpServerConfig
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpToolsConfig
 import com.github.uncomplexco.sidekick.application.tools.slack.SlackUserSearchMatch
@@ -20,6 +23,7 @@ import com.github.uncomplexco.sidekick.application.tools.todos.TodoTool
 import com.github.uncomplexco.sidekick.testing.CatalogChat
 import com.github.uncomplexco.sidekick.testing.CatalogDiscordChat
 import com.github.uncomplexco.sidekick.testing.CatalogMcpServer
+import com.github.uncomplexco.sidekick.testing.CatalogOutput
 import com.github.uncomplexco.sidekick.testing.CatalogSlackApi
 import com.github.uncomplexco.sidekick.testing.CatalogSlackChat
 import com.github.uncomplexco.sidekick.testing.ContextProbeTool
@@ -144,31 +148,44 @@ class DefaultAgentToolCatalogTest {
         }
 
     @Test
-    fun `orchestrator Task publishes subagent progress`() = runBlocking {
+    fun `orchestrator Task publishes subagent progress through the explicit turn`() = runBlocking {
         val fixture = ToolCatalogFixture(root)
         val chat = SubagentProgressChat()
-        val task =
-            fixture.catalog.bindOrchestrator(fixture.execution(chat = chat)).getTool<TaskTool>()
-
-        task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
-
-        assertEquals(
-            listOf(SubagentStatus.ACTIVE, SubagentStatus.COMPLETED),
-            chat.recorder.events.map { it.status },
-        )
-    }
-
-    @Test
-    fun `delegate Task does not publish subagent progress`() = runBlocking {
-        val fixture = ToolCatalogFixture(root)
-        val chat = SubagentProgressChat()
-        val task = fixture.catalog.bindDelegate(fixture.execution(chat = chat)).getTool<TaskTool>()
+        val explicit = SubagentProgressChat()
+        val context = fixture.execution(chat = chat).copy(chatTurn = explicit.turn)
+        val task = fixture.catalog.bindOrchestrator(context).getTool<TaskTool>()
 
         val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
 
         assertEquals("Task completed", result.output)
+        assertEquals(
+            listOf(SubagentStatus.ACTIVE, SubagentStatus.COMPLETED),
+            explicit.recorder.events.map { it.status },
+        )
         assertTrue(chat.recorder.events.isEmpty())
     }
+
+    @Test
+    fun `delegate Task reports activity through the explicit turn without publishing a row`() =
+        runBlocking {
+            val fixture = ToolCatalogFixture(root)
+            val chat = SubagentProgressChat()
+            val explicit = SubagentProgressChat()
+            val context = fixture.execution(chat = chat).copy(chatTurn = explicit.turn)
+            val parent = fixture.catalog.bindOrchestrator(context).getTool<TaskTool>()
+            parent.execute(TaskTool.Args("Inspect repository", "Inspect the project"))
+            val task = fixture.runner.registries.single().getTool<TaskTool>()
+            explicit.recorder.events.clear()
+            explicit.recorder.progress.clear()
+
+            val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
+
+            assertEquals("Task completed", result.output)
+            assertEquals(listOf("general task - Find owners", null), explicit.recorder.progress)
+            assertTrue(explicit.recorder.events.isEmpty())
+            assertTrue(chat.recorder.progress.isEmpty())
+            assertTrue(chat.recorder.events.isEmpty())
+        }
 
     @Test
     fun `headless Task does not publish subagent progress`() = runBlocking {
@@ -186,11 +203,16 @@ class DefaultAgentToolCatalogTest {
     }
 
     @Test
-    fun `orchestrator Todo publishes the supplied list`() = runBlocking {
+    fun `orchestrator Todo publishes the supplied list through the explicit turn`() = runBlocking {
         // Arrange
         val fixture = ToolCatalogFixture(root)
         val chat = CatalogChat()
-        val registry = fixture.catalog.bindOrchestrator(fixture.execution(chat = chat))
+        val explicit = CatalogOutput()
+        val context = fixture.execution(chat = chat)
+        val registry =
+            fixture.catalog.bindOrchestrator(
+                context.copy(chatTurn = context.chatTurn.copy(lifecycle = explicit))
+            )
         val todo = registry.getTool<TodoTool>()
         val todos =
             listOf(TodoTool.Item("Fix bug", TodoTool.Status.COMPLETED, TodoTool.Priority.HIGH))
@@ -200,9 +222,10 @@ class DefaultAgentToolCatalogTest {
 
         // Assert
         assertEquals(todos, result)
-        assertEquals("todos", chat.output.statusMessages.single().first)
+        assertTrue(chat.output.statusMessages.isEmpty())
+        assertEquals("todos", explicit.statusMessages.single().first)
         assertTrue(
-            chat.output.statusMessages
+            explicit.statusMessages
                 .single()
                 .second
                 .startsWith("Fix the bug\n\n✓ Fix bug\n\n_todos as of ")
@@ -292,6 +315,57 @@ class DefaultAgentToolCatalogTest {
             assertContains(names, "discordThreadHistory")
             assertFalse(names.any { it.startsWith("slack") })
         }
+    }
+
+    @Test
+    fun `Discord channel history uses the turn channel when the session channel differs`() =
+        runBlocking {
+            val fixture = ToolCatalogFixture(root)
+            val context =
+                fixture.execution(
+                    chat = CatalogDiscordChat(),
+                    conversationId = ConversationId("999", "200"),
+                    chatChannelId = "100",
+                )
+            val registry = fixture.catalog.bindOrchestrator(context)
+            @Suppress("UNCHECKED_CAST")
+            val tool =
+                registry.getTool("discordChannelHistory")
+                    as Tool<ToolFromCallable.Args, DiscordChannelHistoryResult>
+            val args = tool.decodeArgs(JSONObject(emptyMap()), KotlinxSerializer())
+
+            val result = tool.execute(args)
+
+            assertEquals("100", result.channelId)
+            assertEquals("History", result.messages.single().text)
+        }
+
+    @Test
+    fun `delegated Discord thread history retains the turn channel as its scope`() = runBlocking {
+        val fixture = ToolCatalogFixture(root)
+        val context =
+            fixture.execution(
+                chat = CatalogDiscordChat(),
+                conversationId = ConversationId("999", "200"),
+                chatChannelId = "100",
+            )
+        val parent = fixture.catalog.bindOrchestrator(context).getTool<TaskTool>()
+        parent.execute(TaskTool.Args("Inspect thread", "Read thread 300"))
+        @Suppress("UNCHECKED_CAST")
+        val tool =
+            fixture.runner.registries.single().getTool("discordThreadHistory")
+                as Tool<ToolFromCallable.Args, DiscordThreadHistoryResult>
+        val args =
+            tool.decodeArgs(
+                JSONObject(mapOf("thread_id" to JSONPrimitive("300"))),
+                KotlinxSerializer(),
+            )
+
+        val result = tool.execute(args)
+
+        assertEquals("100", result.channelId)
+        assertEquals("300", result.threadId)
+        assertEquals("History", result.messages.single().text)
     }
 
     @Test

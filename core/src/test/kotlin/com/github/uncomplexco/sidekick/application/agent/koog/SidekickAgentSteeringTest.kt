@@ -24,6 +24,7 @@ import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -108,7 +109,12 @@ class SidekickAgentSteeringTest {
                 )
                 .use { model ->
                     model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                    agent.execute(turn, mock(ChatPlatformAdapter::class.java), steering)
+                    agent.execute(
+                        turn,
+                        mock(ChatPlatformAdapter::class.java),
+                        mock(ChatTurn::class.java),
+                        steering,
+                    )
                 }
 
         // Assert
@@ -145,7 +151,13 @@ class SidekickAgentSteeringTest {
                 )
                 .use { model ->
                     model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                    agent.execute(next, mock(ChatPlatformAdapter::class.java)) { null }
+                    agent.execute(
+                        next,
+                        mock(ChatPlatformAdapter::class.java),
+                        mock(ChatTurn::class.java),
+                    ) {
+                        null
+                    }
                 }
         assertIs<TurnExecutionResult.Completed>(result)
         val sent = executor.prompts[1].messages
@@ -213,7 +225,11 @@ class SidekickAgentSteeringTest {
         mockStatic(Class.forName("com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"))
             .use { model ->
                 model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                agent.execute(turn, mock(ChatPlatformAdapter::class.java)) {
+                agent.execute(
+                    turn,
+                    mock(ChatPlatformAdapter::class.java),
+                    mock(ChatTurn::class.java),
+                ) {
                     if (drains++ == 0)
                         sessions.appendIncomingMessages(
                             turn,

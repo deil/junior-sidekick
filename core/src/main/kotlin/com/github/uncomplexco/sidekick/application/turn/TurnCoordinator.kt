@@ -7,6 +7,7 @@ import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -37,15 +38,22 @@ class TurnCoordinator(
     private val skills: SkillsCatalog,
 ) {
     suspend fun run(trigger: TurnTrigger, inbox: SteeringInbox? = null) {
+        val chatTurn = trigger.chat.turn
         try {
             when (trigger) {
                 is TurnTrigger.Incoming ->
-                    runIncoming(trigger.conversationId, trigger.batch, trigger.chat, inbox)
-                is TurnTrigger.Automated -> runAutomation(trigger)
+                    runIncoming(
+                        trigger.conversationId,
+                        trigger.batch,
+                        trigger.chat,
+                        chatTurn,
+                        inbox,
+                    )
+                is TurnTrigger.Automated -> runAutomation(trigger, chatTurn)
             }
         } catch (error: ProjectConfigurationException) {
             log.warn("Turn rejected: {}", error.message, error)
-            trigger.chat.turn.delivery.deliverRuntimeFailure(error)
+            chatTurn.delivery.deliverRuntimeFailure(error)
         }
     }
 
@@ -53,15 +61,16 @@ class TurnCoordinator(
         conversationId: ConversationId,
         batch: IncomingBatch,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         inbox: SteeringInbox?,
     ) {
         if (batch.messages.isEmpty()) return
 
-        val (delivery, lifecycle) = chat.turn
+        val (delivery, lifecycle) = chatTurn
         val stopped =
             try {
                 lifecycle.begin()
-                processIncoming(conversationId, batch, chat, inbox)
+                processIncoming(conversationId, batch, chat, chatTurn, inbox)
             } finally {
                 lifecycle.end()
             }
@@ -84,11 +93,11 @@ class TurnCoordinator(
         )
     }
 
-    private suspend fun runAutomation(trigger: TurnTrigger.Automated) {
+    private suspend fun runAutomation(trigger: TurnTrigger.Automated, chatTurn: ChatTurn) {
         val turnStartedAt = TimeSource.Monotonic.markNow()
 
         try {
-            trigger.chat.turn.lifecycle.begin()
+            chatTurn.lifecycle.begin()
             val project = sessions.resolveProjectContext(trigger.conversationId)
             val currentMessage = automationMessage(trigger.automation, trigger.startedAtMs)
             val turn =
@@ -101,9 +110,9 @@ class TurnCoordinator(
                     project = project,
                     headless = true,
                 )
-            executeAgentTurn(trigger.conversationId, turn, trigger.chat, turnStartedAt)
+            executeAgentTurn(trigger.conversationId, turn, trigger.chat, chatTurn, turnStartedAt)
         } finally {
-            trigger.chat.turn.lifecycle.end()
+            chatTurn.lifecycle.end()
         }
     }
 
@@ -111,6 +120,7 @@ class TurnCoordinator(
         conversationId: ConversationId,
         batch: IncomingBatch,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         inbox: SteeringInbox?,
     ): Boolean {
         val turnStartedAt = TimeSource.Monotonic.markNow()
@@ -122,9 +132,9 @@ class TurnCoordinator(
         sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
                 SessionContextCompactor.CompactionHook.PreCompaction ->
-                    chat.turn.lifecycle.progress("Compacting conversation...")
+                    chatTurn.lifecycle.progress("Compacting conversation...")
                 SessionContextCompactor.CompactionHook.PostCompaction ->
-                    chat.turn.lifecycle.progress()
+                    chatTurn.lifecycle.progress()
             }
         }
 
@@ -136,6 +146,7 @@ class TurnCoordinator(
                 messages = currentMessages,
                 files = attachedFiles,
                 project = project,
+                chatChannelId = batch.conversationId.channelId,
             )
         val participationDecision =
             participation.decide(
@@ -147,7 +158,7 @@ class TurnCoordinator(
 
         return when (participationDecision) {
             is TurnParticipationDecision.Respond ->
-                respondToIncoming(inputs, turn, chat, turnStartedAt, inbox)
+                respondToIncoming(inputs, turn, chat, chatTurn, turnStartedAt, inbox)
 
             is TurnParticipationDecision.Skip -> {
                 log.debug(
@@ -180,6 +191,7 @@ class TurnCoordinator(
         inputs: List<TurnInput>,
         turn: RecordedTurn,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         turnStartedAt: TimeMark,
         inbox: SteeringInbox?,
     ): Boolean {
@@ -193,6 +205,7 @@ class TurnCoordinator(
                     turn.context.conversation.conversationId,
                     turn,
                     chat,
+                    chatTurn,
                     turnStartedAt,
                     stopRequested = { stopObserved || inbox?.stopRequested() == true },
                 ) { currentTurn ->
@@ -239,6 +252,7 @@ class TurnCoordinator(
         conversationId: ConversationId,
         turn: RecordedTurn,
         chat: ChatPlatformAdapter,
+        chatTurn: ChatTurn,
         turnStartedAt: TimeMark,
         stopRequested: () -> Boolean = { false },
         steer: suspend (RecordedTurn) -> RecordedTurn? = { null },
@@ -250,6 +264,7 @@ class TurnCoordinator(
                 agent.execute(
                     turn,
                     chat,
+                    chatTurn,
                     object : AgentSteering {
                         override fun stopRequested(): Boolean = shouldStop()
 
@@ -272,7 +287,7 @@ class TurnCoordinator(
                     messageIds = currentTurn.messages.map { it.id },
                     reason = AGENT_FAILURE_REASON,
                 )
-                runCatching { chat.turn.delivery.deliverRuntimeFailure(error) }
+                runCatching { chatTurn.delivery.deliverRuntimeFailure(error) }
                 return TurnOutcome.FAILED
             }
 
@@ -292,7 +307,7 @@ class TurnCoordinator(
                 deliverCompletedTurn(
                     conversationId,
                     currentTurn,
-                    chat.turn.delivery,
+                    chatTurn.delivery,
                     turnStartedAt,
                     agentResult,
                 )

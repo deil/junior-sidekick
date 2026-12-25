@@ -106,7 +106,7 @@ class TurnCoordinatorTest {
                 TurnCoordinator(
                     sessions,
                     participation(config),
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         executed += turn
                         successfulResult()
                     },
@@ -141,7 +141,7 @@ class TurnCoordinatorTest {
                 TurnCoordinator(
                     sessions,
                     participation(config),
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         executed += turn
                         successfulResult()
                     },
@@ -191,7 +191,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { turn, _, _ ->
+                        AgentTurnExecutor { turn, _, _, _ ->
                             executed += turn
                             successfulResult()
                         },
@@ -232,7 +232,7 @@ class TurnCoordinatorTest {
                         TurnCoordinator(
                             sessions,
                             participation(config),
-                            AgentTurnExecutor { _, _, _ ->
+                            AgentTurnExecutor { _, _, _, _ ->
                                 started.complete(Unit)
                                 finish.await()
                                 events += "work finished"
@@ -284,7 +284,7 @@ class TurnCoordinatorTest {
                 TurnCoordinator(
                     sessions,
                     participation(config),
-                    AgentTurnExecutor { _, _, steer ->
+                    AgentTurnExecutor { _, _, _, steer ->
                         steer.drain()
                         if (steer.stopRequested())
                             TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
@@ -320,7 +320,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { _, _, _ -> successfulResult() },
+                        AgentTurnExecutor { _, _, _, _ -> successfulResult() },
                         StubSkillsCatalog(),
                     )
                 val inbox =
@@ -393,7 +393,7 @@ class TurnCoordinatorTest {
                         TurnCoordinator(
                             conversationManager(config, store),
                             participation(config),
-                            AgentTurnExecutor { _, _, steering ->
+                            AgentTurnExecutor { _, _, _, steering ->
                                 started.complete(Unit)
                                 drain.await()
                                 recorded.complete(checkNotNull(steering.drain()))
@@ -462,7 +462,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation,
-                        AgentTurnExecutor { turn, _, steer ->
+                        AgentTurnExecutor { turn, _, _, steer ->
                             started.send(turn)
                             if (turn.messages.first().id == "m1") {
                                 drain.await()
@@ -531,7 +531,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { _, _, steer ->
+                        AgentTurnExecutor { _, _, _, steer ->
                             steer.drain()
                             successfulResult()
                         },
@@ -583,7 +583,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { initial, _, steer ->
+                        AgentTurnExecutor { initial, _, _, steer ->
                             turns += initial
                             repeat(3) { steer.drain()?.let { turns += it } }
                             successfulResult()
@@ -724,7 +724,7 @@ class TurnCoordinatorTest {
                 TurnCoordinator(
                     sessions,
                     participation(config),
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         seen += turn.messages.map { it.id }
                         if (fails) error("model unavailable")
                         TurnExecutionResult.Completed(
@@ -783,7 +783,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { turn, _, _ ->
+                        AgentTurnExecutor { turn, _, _, _ ->
                             observed += turn
                             successfulResult()
                         },
@@ -862,7 +862,7 @@ class TurnCoordinatorTest {
                     TurnCoordinator(
                         sessions,
                         participation(config),
-                        AgentTurnExecutor { _, _, _ -> error("Skipped batch must not execute") },
+                        AgentTurnExecutor { _, _, _, _ -> error("Skipped batch must not execute") },
                         StubSkillsCatalog(),
                     )
 
@@ -911,7 +911,7 @@ class TurnCoordinatorTest {
                         TurnCoordinator(
                             sessions,
                             participation(config),
-                            AgentTurnExecutor { turn, _, _ ->
+                            AgentTurnExecutor { turn, _, _, _ ->
                                 if (
                                     turn.context.conversation.conversationId.threadId == "blocked"
                                 ) {
@@ -985,7 +985,7 @@ class TurnCoordinatorTest {
                         TurnCoordinator(
                             sessions,
                             participation(config),
-                            AgentTurnExecutor { turn, _, _ ->
+                            AgentTurnExecutor { turn, _, _, _ ->
                                 observed.send(turn.messages.map { it.id })
                                 proceed.receive()
                                 successfulResult()
@@ -1059,7 +1059,7 @@ class TurnCoordinatorTest {
                 sessions = manager,
                 participation = participation(config),
                 agent =
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { turn, _, _, _ ->
                         seenConversationIds += turn.context.conversation.conversationId
                         assertEquals("Run the report", turn.messages.single().text)
                         assertTrue(turn.context.headless)
@@ -1122,7 +1122,7 @@ class TurnCoordinatorTest {
                 sessions = manager,
                 participation = participation(config),
                 agent =
-                    AgentTurnExecutor { _, _, _ ->
+                    AgentTurnExecutor { _, _, _, _ ->
                         error("OpenRouter API error: 429 Too Many Requests")
                     },
                 skills = StubSkillsCatalog(),
@@ -1171,7 +1171,7 @@ class TurnCoordinatorTest {
                 sessions = manager,
                 participation = participation(config),
                 agent =
-                    AgentTurnExecutor { _, _, _ ->
+                    AgentTurnExecutor { _, _, _, _ ->
                         TurnExecutionResult.Completed(
                             response = AgentResponse("Attached the report.", listOf(attachment)),
                             stats =
@@ -1272,7 +1272,7 @@ class TurnCoordinatorTest {
             TurnCoordinator(
                 sessions = manager,
                 participation = participation(config),
-                agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
+                agent = AgentTurnExecutor { _, _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
             )
         val message =
@@ -1324,7 +1324,7 @@ class TurnCoordinatorTest {
             TurnCoordinator(
                 sessions = manager,
                 participation = participation(config),
-                agent = AgentTurnExecutor { _, _, _ -> error("agent should not run") },
+                agent = AgentTurnExecutor { _, _, _, _ -> error("agent should not run") },
                 skills = StubSkillsCatalog(),
             )
 
@@ -1360,7 +1360,7 @@ class TurnCoordinatorTest {
             TurnCoordinator(
                 sessions = manager,
                 participation = participation(config),
-                agent = AgentTurnExecutor { _, _, _ -> successfulResult() },
+                agent = AgentTurnExecutor { _, _, _, _ -> successfulResult() },
                 skills = StubSkillsCatalog(),
             )
         val conversation = ConversationId("C123", "thread")

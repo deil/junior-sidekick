@@ -26,6 +26,7 @@ data class TurnContext(
     var sessionFiles: List<SessionFileRef>,
     val aiModelProfile: AiModelProfile,
     val headless: Boolean = false,
+    val chatChannelId: String? = null,
 )
 
 data class RecordedTurn(

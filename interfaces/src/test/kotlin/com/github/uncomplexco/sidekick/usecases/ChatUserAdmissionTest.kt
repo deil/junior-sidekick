@@ -501,7 +501,7 @@ class ChatUserAdmissionTest {
                     DeterministicParticipationClassifier(),
                     mock(LlmParticipationClassifier::class.java),
                 ),
-                AgentTurnExecutor { _, _, steering ->
+                AgentTurnExecutor { _, _, _, steering ->
                     duringExecution(steering)
                     TurnExecutionResult.Completed(
                         AgentResponse("Done"),

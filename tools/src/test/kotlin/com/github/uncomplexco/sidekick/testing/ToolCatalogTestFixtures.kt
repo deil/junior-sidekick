@@ -103,6 +103,8 @@ class ToolCatalogFixture(
         chat: ChatPlatformAdapter = CatalogSlackChat(),
         servers: List<ConnectedMcpServer> = emptyList(),
         headless: Boolean = false,
+        conversationId: ConversationId = ConversationId("C123", "1.23"),
+        chatChannelId: String = conversationId.channelId,
     ): ToolExecutionContext {
         val paths =
             VirtualPaths(
@@ -115,7 +117,7 @@ class ToolCatalogFixture(
         val turn =
             TurnContext(
                 ConversationContext(
-                    ConversationId("C123", "1.23"),
+                    conversationId,
                     paths,
                     ConversationHistory(emptyList(), emptyList(), false),
                     servers,
@@ -125,11 +127,17 @@ class ToolCatalogFixture(
                 emptyList(),
                 AiModelProfile.NORMAL,
                 headless = headless,
+                chatChannelId = chatChannelId,
             )
         return ToolExecutionContext(
             turn,
             chat,
-            ReplyAttachmentCollector("C123", LocalWorkspaceFilesystem(paths), paths.sessionRoot),
+            chat.turn,
+            ReplyAttachmentCollector(
+                conversationId.channelId,
+                LocalWorkspaceFilesystem(paths),
+                paths.sessionRoot,
+            ),
         ) {}
     }
 
@@ -166,11 +174,15 @@ class CatalogSlackApi(private val users: Map<String, SlackUserInfoResponse> = em
 }
 
 class CatalogDiscordChat : CatalogChat(), DiscordBackedChatPlatformAdapter {
-    override suspend fun loadChannelHistory(limit: Int, cursor: String?) =
-        DiscordChannelHistoryPage("discord-channel", listOf(discordMessage()), null)
+    override suspend fun loadChannelHistory(projectChannelId: String, limit: Int, cursor: String?) =
+        DiscordChannelHistoryPage(projectChannelId, listOf(discordMessage()), null)
 
-    override suspend fun loadThreadHistory(threadId: String, limit: Int, cursor: String?) =
-        DiscordThreadHistoryPage("discord-channel", threadId, listOf(discordMessage()), null)
+    override suspend fun loadThreadHistory(
+        projectChannelId: String,
+        threadId: String,
+        limit: Int,
+        cursor: String?,
+    ) = DiscordThreadHistoryPage(projectChannelId, threadId, listOf(discordMessage()), null)
 
     private fun discordMessage() =
         DiscordChannelHistoryMessage(

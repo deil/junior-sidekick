@@ -63,8 +63,11 @@ class RecordingSubagentRunner(
     }
 }
 
-class SubagentProgressRecorder : TurnLifecycle by CatalogOutput() {
+class SubagentProgressRecorder(private val output: CatalogOutput = CatalogOutput()) :
+    TurnLifecycle by output {
     val events = mutableListOf<SubagentProgress>()
+    val progress
+        get() = output.progress
 
     override suspend fun reportSubagent(progress: SubagentProgress) {
         events += progress

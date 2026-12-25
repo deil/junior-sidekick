@@ -20,6 +20,7 @@ import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
+import com.github.uncomplexco.sidekick.application.tools.todos.TodoTool
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
@@ -115,7 +116,7 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `a skipped root DM is recorded without starting processing or posting`() {
-        val coordinator = slackTurnCoordinator { _, _, _ -> error("No agent call expected") }
+        val coordinator = slackTurnCoordinator { _, _, _, _ -> error("No agent call expected") }
         val ts = "1700000021.000"
         SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
                 coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
@@ -832,6 +833,49 @@ class SlackIngressRoutingTest {
         }
     }
 
+    @Test
+    fun `Todo uses the active Slack turn and publishes progress in the reply thread`() {
+        val coordinator = slackTurnCoordinator { _, _, chatTurn, _ ->
+            TodoTool(chatTurn.lifecycle)
+                .execute(
+                    TodoTool.Args(
+                        "Review the change",
+                        listOf(
+                            TodoTool.Item(
+                                "Inspect the diff",
+                                TodoTool.Status.COMPLETED,
+                                TodoTool.Priority.HIGH,
+                            )
+                        ),
+                    )
+                )
+            TurnExecutionResult.Completed(
+                AgentResponse("Review complete"),
+                AgentStats("normal", AgentUsageStats()),
+            )
+        }
+        SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
+                coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
+            }
+            .use { slack ->
+                slack.publishAppMention(
+                    channel = "C123",
+                    ts = "1700000021.000",
+                    text = "<@USIDEKICK> Review the change",
+                )
+                slack.awaitQueueIdle()
+
+                val (progress, reply) = slack.slack.replies
+                assertTrue(progress.text.contains("Inspect the diff"))
+                assertTrue(reply.text.startsWith("Review complete"))
+                assertEquals(listOf("C123", "C123"), slack.slack.replies.map { it.channel })
+                assertEquals(
+                    listOf("1700000021.000", "1700000021.000"),
+                    slack.slack.replies.map { it.threadTs },
+                )
+            }
+    }
+
     private fun subscribeToFileShareThread(slack: SlackSubsystemHarness) {
         slack.publishAppMention(
             channel = "C200",
@@ -851,7 +895,7 @@ class SlackIngressRoutingTest {
     private fun respondingSlack(
         history: CompletableDeferred<List<Pair<String, String>>>
     ): SlackSubsystemHarness {
-        val coordinator = slackTurnCoordinator { turn, _, _ ->
+        val coordinator = slackTurnCoordinator { turn, _, _, _ ->
             history.complete(turn.context.conversation.history.messages.map { it.id to it.text })
             TurnExecutionResult.Completed(
                 AgentResponse("Answer"),
