@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick.application.core
 
 import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.utils.sanitizePathSegment
@@ -16,14 +17,18 @@ class Projects(
     private val projects: ProjectsRepository,
     private val platform: ChatPlatform,
 ) {
-    suspend fun findOrDiscover(channelId: String, chat: ChatPlatformAdapter): Project? {
+    suspend fun findOrDiscover(
+        channelId: String,
+        chat: ChatPlatformAdapter,
+        channelDetails: ChatChannelDetails? = null,
+    ): Project? {
         val uid = sanitizePathSegment(channelId)
         projects.findByUid(uid)?.let {
             return it
         }
 
         log.info("Discovering project for {} channel {}", platform, channelId)
-        val details = chat.loadChannelDetails(channelId)
+        val details = channelDetails ?: chat.loadChannelDetails(channelId)
         val type =
             when (details?.visibility) {
                 ChannelVisibility.PUBLIC -> ProjectType.PUBLIC

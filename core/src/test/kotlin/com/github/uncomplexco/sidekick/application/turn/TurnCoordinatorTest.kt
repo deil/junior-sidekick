@@ -10,11 +10,13 @@ import com.github.uncomplexco.sidekick.application.agent.skills.SkillCatalog
 import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
-import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
@@ -36,7 +38,9 @@ import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.testAutomation
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
@@ -47,6 +51,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -60,8 +66,27 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
-    private fun testQueue(scope: SidekickCoroutineScope, coordinator: TurnCoordinator) =
-        IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
+    private fun testQueue(
+        scope: SidekickCoroutineScope,
+        coordinator: TurnCoordinator,
+        chat: ChatPlatformAdapter,
+    ) = incomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository(), chat)
+
+    private suspend fun IncomingMessageQueue.enqueue(
+        chatId: ChatConversationId,
+        session: ConversationId,
+        message: IncomingMessage,
+    ) =
+        enqueue(
+            chatId,
+            session,
+            message,
+            chatId.platform,
+        )
+
+    private fun events(id: ChatConversationId, messages: List<IncomingMessage>) = messages.map {
+        ChatMessageEvent(id.channelId, id.threadId, it)
+    }
 
     @TempDir lateinit var dir: Path
 
@@ -204,6 +229,7 @@ class TurnCoordinatorTest {
                         testAutomation(),
                         chat(replies, mutableListOf()),
                         1,
+                        ChatDestination.Channel("C123"),
                     )
                 )
 
@@ -297,7 +323,7 @@ class TurnCoordinatorTest {
             coordinator.run(
                 TurnTrigger.Incoming(
                     ConversationId("C123", "thread"),
-                    IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
+                    events(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                     chat(replies, mutableListOf()),
                 ),
                 SteeringInbox { SteeringInput.StopRequested },
@@ -335,7 +361,7 @@ class TurnCoordinatorTest {
                 coordinator.run(
                     TurnTrigger.Incoming(
                         ConversationId("C123", "thread"),
-                        IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
+                        events(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                         chat(replies, mutableListOf()),
                     ),
                     inbox,
@@ -366,77 +392,65 @@ class TurnCoordinatorTest {
     @Nested
     inner class Steering {
         @Test
-        fun `steering keeps the active reply destination and reacts through each input adapter`() =
-            runBlocking {
-                withTimeout(5_000) {
-                    // Arrange
-                    val config = config()
-                    val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-                    val started = CompletableDeferred<Unit>()
-                    val drain = CompletableDeferred<Unit>()
-                    val recorded = CompletableDeferred<RecordedTurn>()
-                    val completed = CompletableDeferred<Unit>()
-                    val rootReplies = mutableListOf<String>()
-                    val otherReplies = mutableListOf<String>()
-                    val rootReactions = mutableListOf<Pair<String, String>>()
-                    val otherReactions = mutableListOf<Pair<String, String>>()
-                    val rootChat =
-                        chat(rootReplies, mutableListOf(), messageLifecycle = rootReactions)
-                    val otherChat =
-                        chat(
-                            otherReplies,
-                            mutableListOf(),
-                            messageLifecycle = otherReactions,
-                            onCompleted = { if (it.id == "m2") completed.complete(Unit) },
-                        )
-                    val coordinator =
-                        TurnCoordinator(
-                            conversationManager(config, store),
-                            participation(config),
-                            AgentTurnExecutor { _, _, _, steering ->
-                                started.complete(Unit)
-                                drain.await()
-                                recorded.complete(checkNotNull(steering.drain()))
-                                successfulResult()
-                            },
-                            StubSkillsCatalog(),
-                        )
-                    val dm = ChatConversationId("D123")
-                    val session = ConversationId("D123", "")
-                    val trigger = IncomingMessageType.ASSISTANT_MESSAGE
-                    SidekickCoroutineScope().use { scope ->
-                        val queue = testQueue(scope, coordinator)
-                        queue.enqueue(dm, session, incoming(1).copy(type = trigger), rootChat)
-                        started.await()
+        fun `steering reacts to each consumed input and sends one reply`() = runBlocking {
+            withTimeout(5_000) {
+                // Arrange
+                val config = config()
+                val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
+                val started = CompletableDeferred<Unit>()
+                val drain = CompletableDeferred<Unit>()
+                val recorded = CompletableDeferred<RecordedTurn>()
+                val chat = StubChatAdapter()
+                val coordinator =
+                    TurnCoordinator(
+                        conversationManager(config, store),
+                        participation(config),
+                        AgentTurnExecutor { _, _, _, steering ->
+                            started.complete(Unit)
+                            drain.await()
+                            recorded.complete(checkNotNull(steering.drain()))
+                            successfulResult()
+                        },
+                        StubSkillsCatalog(),
+                    )
+                val dm = ChatConversationId("D123")
+                val session = ConversationId("D123", "m1")
+                val thread = ChatConversationId("C456", "routed-thread")
+                val trigger = IncomingMessageType.ASSISTANT_MESSAGE
+                val first = incoming(1).copy(type = trigger)
+                val third = incoming(3).copy(type = trigger)
+                val second = incoming(2).copy(type = trigger)
+                val job = SupervisorJob()
+                SidekickCoroutineScope(CoroutineScope(job)).use { scope ->
+                    val queue = testQueue(scope, coordinator, chat)
+                    queue.enqueue(dm, session, first)
+                    started.await()
 
-                        // Act
-                        queue.enqueue(dm, session, incoming(3).copy(type = trigger), otherChat)
-                        queue.enqueue(dm, session, incoming(2).copy(type = trigger), otherChat)
-                        drain.complete(Unit)
-                        val steered = recorded.await()
-                        completed.await()
+                    // Act
+                    queue.enqueue(thread, session, third)
+                    queue.enqueue(thread, session, second)
+                    drain.complete(Unit)
+                    val steered = recorded.await()
+                    job.children.toList().forEach { it.join() }
 
-                        // Assert
-                        assertEquals(listOf("m1", "m3", "m2"), steered.messages.map { it.id })
-                        assertEquals("m3", steered.context.lastMessageId)
-                        assertEquals(1, rootReplies.size)
-                        assertTrue(otherReplies.isEmpty())
-                        assertEquals(
-                            listOf("m1" to "processing", "m1" to "completed"),
-                            rootReactions,
+                    // Assert
+                    assertEquals(listOf("m1", "m3", "m2"), steered.messages.map { it.id })
+                    assertEquals("m3", steered.context.lastMessageId)
+                    assertEquals(ChatSourceScope("D123"), steered.context.chatSource)
+                    assertEquals(1, chat.replies.size)
+                    val rootEvent = ChatMessageEvent("D123", null, first)
+                    assertEquals(listOf(rootEvent), chat.openedEvents)
+                    val reacted =
+                        listOf(
+                            rootEvent,
+                            ChatMessageEvent("C456", "routed-thread", third),
+                            ChatMessageEvent("C456", "routed-thread", second),
                         )
-                        assertEquals(
-                            listOf(
-                                "m3" to "processing",
-                                "m2" to "processing",
-                                "m3" to "completed",
-                                "m2" to "completed",
-                            ),
-                            otherReactions,
-                        )
-                    }
+                    assertEquals(reacted, chat.processingEvents)
+                    assertEquals(reacted, chat.completedEvents)
                 }
             }
+        }
 
         @ParameterizedTest
         @ValueSource(booleans = [false, true])
@@ -482,18 +496,18 @@ class TurnCoordinatorTest {
                         onCompleted = { if (it.id == "m4") completed.complete(Unit) },
                     )
                 SidekickCoroutineScope().use { scope ->
-                    val queue = testQueue(scope, coordinator)
+                    val queue = testQueue(scope, coordinator, chat)
                     val conversation = ChatConversationId("C123", "thread")
                     val sessionId = ConversationId("C123", "thread")
 
                     // Act
-                    queue.enqueue(conversation, sessionId, incoming(1), chat)
+                    queue.enqueue(conversation, sessionId, incoming(1))
                     val initial = started.receive()
-                    steeringMessages().forEach { queue.enqueue(conversation, sessionId, it, chat) }
+                    steeringMessages().forEach { queue.enqueue(conversation, sessionId, it) }
                     drain.complete(Unit)
                     val steered = updated.receive()
                     assertSteeredInput(initial, steered)
-                    queue.enqueue(conversation, sessionId, incoming(4), chat)
+                    queue.enqueue(conversation, sessionId, incoming(4))
                     finish.complete(Unit)
                     assertEquals(listOf("m4"), started.receive().messages.map { it.id })
                     completed.await()
@@ -516,16 +530,18 @@ class TurnCoordinatorTest {
                 val base = chat(mutableListOf(), mutableListOf(), messageLifecycle = events)
                 val chat =
                     object : ChatPlatformAdapter by base {
-                        override val turn =
-                            base.turn.copy(
-                                delivery =
-                                    object : ResponseDelivery {
-                                        override suspend fun deliver(
-                                            response: AgentResponse,
-                                            metadata: ResponseMetadata,
-                                        ): PublishedMessage = error("delivery failed")
-                                    }
-                            )
+                        override fun openTurn(event: ChatMessageEvent) =
+                            base
+                                .openTurn(event)
+                                .copy(
+                                    delivery =
+                                        object : ResponseDelivery {
+                                            override suspend fun deliver(
+                                                response: AgentResponse,
+                                                metadata: ResponseMetadata,
+                                            ): PublishedMessage = error("delivery failed")
+                                        }
+                                )
                     }
                 val coordinator =
                     TurnCoordinator(
@@ -543,13 +559,17 @@ class TurnCoordinatorTest {
                     coordinator.run(
                         TurnTrigger.Incoming(
                             ConversationId("C123", "thread"),
-                            IncomingBatch(
+                            events(
                                 ChatConversationId("C123", "thread"),
                                 listOf(incoming(1)),
                             ),
                             chat,
                         ),
-                        SteeringInbox { SteeringInput.Messages(listOf(incoming(2))) },
+                        SteeringInbox {
+                            SteeringInput.Messages(
+                                events(ChatConversationId("C123", "thread"), listOf(incoming(2)))
+                            )
+                        },
                     )
                 }
 
@@ -595,10 +615,14 @@ class TurnCoordinatorTest {
                 coordinator.run(
                     TurnTrigger.Incoming(
                         ConversationId("C123", "thread"),
-                        IncomingBatch(ChatConversationId("C123", "thread"), listOf(incoming(1))),
+                        events(ChatConversationId("C123", "thread"), listOf(incoming(1))),
                         chat(replies, mutableListOf()),
                     ),
-                    SteeringInbox { SteeringInput.Messages(pending.removeFirst()) },
+                    SteeringInbox {
+                        SteeringInput.Messages(
+                            events(ChatConversationId("C123", "thread"), pending.removeFirst())
+                        )
+                    },
                 )
 
                 // Assert
@@ -749,7 +773,7 @@ class TurnCoordinatorTest {
             coordinator.run(
                 TurnTrigger.Incoming(
                     ConversationId("C123", "thread"),
-                    IncomingBatch(ChatConversationId("C123", "thread"), messages),
+                    events(ChatConversationId("C123", "thread"), messages),
                     chat(mutableListOf(), mutableListOf(), messageLifecycle = events),
                 )
             )
@@ -812,7 +836,7 @@ class TurnCoordinatorTest {
                 coordinator.run(
                     TurnTrigger.Incoming(
                         ConversationId("C123", "thread"),
-                        IncomingBatch(ChatConversationId("C123", "thread"), messages),
+                        events(ChatConversationId("C123", "thread"), messages),
                         chat(mutableListOf(), mutableListOf()),
                     )
                 )
@@ -870,7 +894,7 @@ class TurnCoordinatorTest {
                 coordinator.run(
                     TurnTrigger.Incoming(
                         conversation,
-                        IncomingBatch(
+                        events(
                             ChatConversationId("C123", "thread"),
                             listOf(
                                 incoming(1, "thanks", IncomingMessageType.PASSIVE_MESSAGE),
@@ -923,33 +947,26 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                         )
                     SidekickCoroutineScope().use { scope ->
-                        val queue = testQueue(scope, coordinator)
-                        val blocked =
+                        val completion = mapOf("m1" to blockedCompleted, "m2" to otherCompleted)
+                        val chat =
                             chat(
                                 mutableListOf(),
                                 mutableListOf(),
-                                onCompleted = { blockedCompleted.complete(Unit) },
+                                onCompleted = { completion.getValue(it.id).complete(Unit) },
                             )
-                        val other =
-                            chat(
-                                mutableListOf(),
-                                mutableListOf(),
-                                onCompleted = { otherCompleted.complete(Unit) },
-                            )
+                        val queue = testQueue(scope, coordinator, chat)
 
                         // Act
                         queue.enqueue(
                             ChatConversationId("C123", "blocked"),
                             ConversationId("C123", "blocked"),
                             incoming(1),
-                            blocked,
                         )
                         started.await()
                         queue.enqueue(
                             ChatConversationId("C123", "other"),
                             ConversationId("C123", "other"),
                             incoming(2),
-                            other,
                         )
                         otherCompleted.await()
 
@@ -1001,16 +1018,16 @@ class TurnCoordinatorTest {
                     val conversation = ChatConversationId("C123", "thread")
                     val sessionId = ConversationId("C123", "thread")
                     SidekickCoroutineScope().use { scope ->
-                        val queue = testQueue(scope, coordinator)
+                        val queue = testQueue(scope, coordinator, chat)
 
                         // Act / Assert
-                        queue.enqueue(conversation, sessionId, incoming(1), chat)
+                        queue.enqueue(conversation, sessionId, incoming(1))
                         assertEquals(listOf("m1"), observed.receive())
-                        queue.enqueue(conversation, sessionId, incoming(2), chat)
-                        queue.enqueue(conversation, sessionId, incoming(3), chat)
+                        queue.enqueue(conversation, sessionId, incoming(2))
+                        queue.enqueue(conversation, sessionId, incoming(3))
                         proceed.send(Unit)
                         assertEquals(listOf("m2", "m3"), observed.receive())
-                        queue.enqueue(conversation, sessionId, incoming(4), chat)
+                        queue.enqueue(conversation, sessionId, incoming(4))
                         proceed.send(Unit)
                         assertEquals(listOf("m4"), observed.receive())
                         proceed.send(Unit)
@@ -1081,6 +1098,7 @@ class TurnCoordinatorTest {
                 automation,
                 chat(replies, mutableListOf()),
                 startedAtMs = 1_000,
+                destination = ChatDestination.Channel("C123"),
             )
         )
         executor.run(
@@ -1089,6 +1107,7 @@ class TurnCoordinatorTest {
                 automation,
                 chat(replies, mutableListOf()),
                 startedAtMs = 2_000,
+                destination = ChatDestination.Channel("C123"),
             )
         )
 
@@ -1189,6 +1208,7 @@ class TurnCoordinatorTest {
             )
         val chat =
             object : ChatPlatformAdapter {
+                override val platform = ChatPlatform.SLACK
                 override val botUsername = "USIDEKICK"
 
                 override suspend fun loadChannelDetails(channelId: String) =
@@ -1202,7 +1222,7 @@ class TurnCoordinatorTest {
 
                         override fun end() = Unit
 
-                        override suspend fun markProcessing(message: IncomingMessage) {
+                        override suspend fun markProcessing(event: ChatMessageEvent) {
                             lifecycle += "processing"
                         }
 
@@ -1215,19 +1235,18 @@ class TurnCoordinatorTest {
                             return PublishedMessage("reply", 1)
                         }
 
-                        override suspend fun markCompleted(message: IncomingMessage) {
+                        override suspend fun markCompleted(event: ChatMessageEvent) {
                             lifecycle += "completed"
                         }
 
-                        override suspend fun markFailed(message: IncomingMessage) {
+                        override suspend fun markFailed(event: ChatMessageEvent) {
                             lifecycle += "failed"
                         }
                     }
-                override val turn = ChatTurn(delivery = output, lifecycle = output)
 
-                override suspend fun loadHistory(
-                    conversationId: ConversationId
-                ): List<ChatMessage> = emptyList()
+                override fun openTurn(event: ChatMessageEvent) = ChatTurn(output, output)
+
+                override fun openTurn(destination: ChatDestination) = ChatTurn(output, output)
 
                 override suspend fun ingestFiles(
                     conversationId: ConversationId,
@@ -1305,10 +1324,11 @@ class TurnCoordinatorTest {
         val base = chat(mutableListOf(), mutableListOf())
         val failingBeginChat =
             object : ChatPlatformAdapter by base {
-                override val turn =
-                    base.turn.copy(
+                override fun openTurn(event: ChatMessageEvent): ChatTurn {
+                    val turn = base.openTurn(event)
+                    return turn.copy(
                         lifecycle =
-                            object : TurnLifecycle by base.turn.lifecycle {
+                            object : TurnLifecycle by turn.lifecycle {
                                 override fun begin() {
                                     events += "begin"
                                     error("begin failed")
@@ -1319,6 +1339,7 @@ class TurnCoordinatorTest {
                                 }
                             }
                     )
+                }
             }
         val coordinator =
             TurnCoordinator(
@@ -1350,7 +1371,8 @@ class TurnCoordinatorTest {
         val trackingChat =
             object : ChatPlatformAdapter by base {
                 override suspend fun loadHistory(
-                    conversationId: ConversationId
+                    event: ChatMessageEvent,
+                    conversationId: ConversationId,
                 ): List<ChatMessage> {
                     historyLoads += conversationId
                     return emptyList()
@@ -1369,7 +1391,7 @@ class TurnCoordinatorTest {
         coordinator.run(
             TurnTrigger.Incoming(
                 conversation,
-                IncomingBatch(
+                events(
                     ChatConversationId("C123", "thread"),
                     listOf(
                         incoming(1, "hello", IncomingMessageType.PASSIVE_MESSAGE),
@@ -1424,6 +1446,7 @@ class TurnCoordinatorTest {
         ingestedFiles: MutableList<List<IncomingChatFile>> = mutableListOf(),
     ): ChatPlatformAdapter =
         object : ChatPlatformAdapter {
+            override val platform = ChatPlatform.SLACK
             override val botUsername = "USIDEKICK"
 
             override suspend fun loadChannelDetails(channelId: String) =
@@ -1439,9 +1462,9 @@ class TurnCoordinatorTest {
                         outputEvents?.add("activity ended")
                     }
 
-                    override suspend fun markProcessing(message: IncomingMessage) {
+                    override suspend fun markProcessing(event: ChatMessageEvent) {
                         lifecycle += "processing"
-                        messageLifecycle += message.id to "processing"
+                        messageLifecycle += event.message.id to "processing"
                     }
 
                     override suspend fun deliver(
@@ -1459,21 +1482,21 @@ class TurnCoordinatorTest {
                         return PublishedMessage("reply-${replies.size}", replies.size.toLong())
                     }
 
-                    override suspend fun markCompleted(message: IncomingMessage) {
+                    override suspend fun markCompleted(event: ChatMessageEvent) {
                         lifecycle += "completed"
-                        messageLifecycle += message.id to "completed"
-                        onCompleted(message)
+                        messageLifecycle += event.message.id to "completed"
+                        onCompleted(event.message)
                     }
 
-                    override suspend fun markFailed(message: IncomingMessage) {
+                    override suspend fun markFailed(event: ChatMessageEvent) {
                         lifecycle += "failed"
-                        messageLifecycle += message.id to "failed"
+                        messageLifecycle += event.message.id to "failed"
                     }
                 }
-            override val turn = ChatTurn(delivery = output, lifecycle = output)
 
-            override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-                emptyList()
+            override fun openTurn(event: ChatMessageEvent) = ChatTurn(output, output)
+
+            override fun openTurn(destination: ChatDestination) = ChatTurn(output, output)
 
             override suspend fun ingestFiles(
                 conversationId: ConversationId,
@@ -1491,10 +1514,7 @@ class TurnCoordinatorTest {
         run(
             TurnTrigger.Incoming(
                 sessionId,
-                IncomingBatch(
-                    conversationId = conversationId,
-                    messages = listOf(message),
-                ),
+                events(conversationId, listOf(message)),
                 chat,
             )
         )

@@ -72,10 +72,7 @@ class ChatFileIngestorTest {
             val gateway = DiscordJdaTestGateway()
             val ingress =
                 DiscordIngress(DiscordPlatformService(gateway.jda, ingestor, runtimeScope)) {
-                    _,
-                    incoming,
-                    chat ->
-                    received += chat.ingestFiles(conversationId, incoming.files)
+                    received += it.chat.ingestFiles(conversationId, it.message.files)
                 }
             val message =
                 DiscordIncomingMessage(

@@ -113,8 +113,9 @@ class DefaultAgentToolCatalog(
             },
             ToolRegistration("discord-history", ToolAccess.SHARED) {
                 val chat = it.chat
-                if (chat is DiscordBackedChatPlatformAdapter) {
-                    discordTools(chat, checkNotNull(it.turn.chatChannelId))
+                val source = it.turn.chatSource
+                if (chat is DiscordBackedChatPlatformAdapter && source != null) {
+                    discordTools(chat, source)
                 } else emptyList()
             },
             ToolRegistration("slack-read", ToolAccess.SHARED) {

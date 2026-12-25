@@ -20,9 +20,11 @@ import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
@@ -30,6 +32,7 @@ import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPag
 import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
@@ -37,6 +40,7 @@ import com.github.uncomplexco.sidekick.application.chat.SlackUserInfoResponse
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.WeeklyStatsService
@@ -105,6 +109,7 @@ class ToolCatalogFixture(
         headless: Boolean = false,
         conversationId: ConversationId = ConversationId("C123", "1.23"),
         chatChannelId: String = conversationId.channelId,
+        chatSource: ChatSourceScope? = ChatSourceScope(chatChannelId),
     ): ToolExecutionContext {
         val paths =
             VirtualPaths(
@@ -113,6 +118,18 @@ class ToolCatalogFixture(
                 directory("global"),
                 directory("$id/work"),
                 directory("project"),
+            )
+        val event =
+            ChatMessageEvent(
+                chatChannelId,
+                conversationId.threadId,
+                IncomingMessage(
+                    "message-$id",
+                    1,
+                    MessageAuthor("user", "Requester"),
+                    "Request",
+                    IncomingMessageType.EXPLICIT_MENTION,
+                ),
             )
         val turn =
             TurnContext(
@@ -127,12 +144,12 @@ class ToolCatalogFixture(
                 emptyList(),
                 AiModelProfile.NORMAL,
                 headless = headless,
-                chatChannelId = chatChannelId,
+                chatSource = chatSource,
             )
         return ToolExecutionContext(
             turn,
             chat,
-            chat.turn,
+            chat.openTurn(event),
             ReplyAttachmentCollector(
                 conversationId.channelId,
                 LocalWorkspaceFilesystem(paths),
@@ -145,12 +162,14 @@ class ToolCatalogFixture(
 }
 
 open class CatalogChat : ChatPlatformAdapter {
+    override val platform = ChatPlatform.SLACK
     override val botUsername = "USIDEKICK"
     val output = CatalogOutput()
-    override val turn = ChatTurn(delivery = output, lifecycle = output)
+    open val turn = ChatTurn(delivery = output, lifecycle = output)
 
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        emptyList()
+    override fun openTurn(event: ChatMessageEvent): ChatTurn = turn
+
+    override fun openTurn(destination: ChatDestination): ChatTurn = turn
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
@@ -174,15 +193,17 @@ class CatalogSlackApi(private val users: Map<String, SlackUserInfoResponse> = em
 }
 
 class CatalogDiscordChat : CatalogChat(), DiscordBackedChatPlatformAdapter {
-    override suspend fun loadChannelHistory(projectChannelId: String, limit: Int, cursor: String?) =
-        DiscordChannelHistoryPage(projectChannelId, listOf(discordMessage()), null)
+    override val platform = ChatPlatform.DISCORD
+
+    override suspend fun loadChannelHistory(source: ChatSourceScope, limit: Int, cursor: String?) =
+        DiscordChannelHistoryPage(source.channelId, listOf(discordMessage()), null)
 
     override suspend fun loadThreadHistory(
-        projectChannelId: String,
+        source: ChatSourceScope,
         threadId: String,
         limit: Int,
         cursor: String?,
-    ) = DiscordThreadHistoryPage(projectChannelId, threadId, listOf(discordMessage()), null)
+    ) = DiscordThreadHistoryPage(source.channelId, threadId, listOf(discordMessage()), null)
 
     private fun discordMessage() =
         DiscordChannelHistoryMessage(
@@ -215,11 +236,11 @@ class CatalogOutput : TurnLifecycle, ResponseDelivery {
 
     override fun end() = Unit
 
-    override suspend fun markProcessing(message: IncomingMessage) = Unit
+    override suspend fun markProcessing(event: ChatMessageEvent) = Unit
 
-    override suspend fun markCompleted(message: IncomingMessage) = Unit
+    override suspend fun markCompleted(event: ChatMessageEvent) = Unit
 
-    override suspend fun markFailed(message: IncomingMessage) = Unit
+    override suspend fun markFailed(event: ChatMessageEvent) = Unit
 
     override suspend fun deliver(response: AgentResponse, metadata: ResponseMetadata) =
         PublishedMessage("reply", 1)

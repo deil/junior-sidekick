@@ -20,7 +20,7 @@ A chat message can start a new session or continue an existing one. Each resolve
 
 `Turn` is work:
 
-- Triggered by one or more admitted `IncomingMessage` values in an `IncomingBatch`.
+- Triggered by one or more admitted `ChatMessageEvent` values.
 - Belongs to exactly one session.
 - Starts after `ReceiveChatMessageUsecase.execute()` admits and enqueues the message.
 - Has `TurnContext`: conversation id, turn id, `lastMessageId`, session files, prior session history, and compactions.
@@ -38,7 +38,6 @@ Slack adapter
   | converts Slack payloads into:
   | - ChatConversationId
   | - IncomingMessage
-  | - ChatPlatformAdapter
   |
   v
 Ingress admission (ReceiveChatMessageUsecase)
@@ -130,7 +129,7 @@ The adapter owns Slack-specific work:
 - Deduplication by `channel + ts`.
 - Ignoring Sidekick's own messages.
 - Ignoring Slack `message.*` events whose mention is owned by `app_mention`.
-- Mapping Slack payloads to `IncomingMessage`, `ChatConversationId`, and `ChatPlatformAdapter`.
+- Mapping Slack payloads to `IncomingMessage` and `ChatConversationId`.
 - Turn activity and response delivery through `TurnLifecycle`, `ResponseDelivery`, and `SlackTurnOutput`.
 
 Application code should not need raw Slack payloads after this stage.
@@ -193,7 +192,7 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 After a complete tool batch, the strategy drains pending input for the session through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; messages arriving after the final drain remain for the next turn.
 
-The first queued input sets the turn's reply and progress destination. Steering leaves that destination in place. Each input uses its original chat context for file ingestion and lifecycle reactions.
+The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens a `ChatTurn` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
 
 `SteeringInbox.stopRequested()` is checked before starting a tool batch. After a batch finishes, `drain()` returns `SteeringInput.Messages` or `SteeringInput.StopRequested`. Stop takes precedence over queued input: the queue clears pending messages and ignores further input until the active handler exits. Tools already in the batch finish, but their results do not trigger another model request after Stop. A final model answer completes normally even if Stop was requested.
 

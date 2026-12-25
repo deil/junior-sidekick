@@ -12,11 +12,11 @@ import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -46,6 +46,7 @@ import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
@@ -106,12 +107,13 @@ class DiscordAdapterTest {
             gateway.send(dm, api::send)
             gateway.edit(dm, api::edit)
             val ingress =
-                DiscordIngress(platform) { _, _, chat ->
-                    chat.turn.lifecycle.begin()
-                    chat.turn.lifecycle.reportStatus("Pending", "todos")
-                    chat.turn.lifecycle.reportStatus("Completed", "todos")
-                    chat.turn.delivery.deliver(AgentResponse("Done"))
-                    chat.turn.lifecycle.end()
+                DiscordIngress(platform) { command ->
+                    val turn = command.chat.openTurn(command.event)
+                    turn.lifecycle.begin()
+                    turn.lifecycle.reportStatus("Pending", "todos")
+                    turn.lifecycle.reportStatus("Completed", "todos")
+                    turn.delivery.deliver(AgentResponse("Done"))
+                    turn.lifecycle.end()
                 }
 
             // Act
@@ -126,8 +128,8 @@ class DiscordAdapterTest {
     fun `ingress maps one text dm with real ids`() = runBlocking {
         val received = mutableListOf<Pair<ChatConversationId, IncomingMessage>>()
         val ingress =
-            DiscordIngress(platform) { conversationId, message, _ ->
-                received += conversationId to message
+            DiscordIngress(platform) {
+                received += it.conversationId to it.message
             }
 
         ingress.receive(message())
@@ -183,8 +185,8 @@ class DiscordAdapterTest {
     fun `ingress maps guild mention to isolated channel turn with real ids`() = runBlocking {
         val received = mutableListOf<Pair<ChatConversationId, IncomingMessage>>()
         val ingress =
-            DiscordIngress(platform) { conversationId, message, _ ->
-                received += conversationId to message
+            DiscordIngress(platform) {
+                received += it.conversationId to it.message
             }
 
         ingress.receive(message(kind = DiscordMessageKind.GUILD_MENTION, text = "hello <@999>"))
@@ -202,8 +204,8 @@ class DiscordAdapterTest {
     fun `ingress maps passive thread message to its existing session`() = runBlocking {
         val received = mutableListOf<Pair<ChatConversationId, IncomingMessage>>()
         val ingress =
-            DiscordIngress(platform) { conversationId, message, _ ->
-                received += conversationId to message
+            DiscordIngress(platform) {
+                received += it.conversationId to it.message
             }
 
         ingress.receive(
@@ -228,9 +230,8 @@ class DiscordAdapterTest {
             gateway.registerThread(thread, parent)
             val received = mutableListOf<Pair<ChatConversationId, ChatChannelDetails?>>()
             val ingress =
-                DiscordIngress(platform) { conversation, _, chat ->
-                    received += conversation to chat.loadChannelDetails(conversation.channelId)
-                    assertNull(chat.loadChannelDetails("567890123456789012"))
+                DiscordIngress(platform) {
+                    received += it.conversationId to it.channelDetails
                 }
 
             ingress.receive(
@@ -258,8 +259,8 @@ class DiscordAdapterTest {
         runBlocking {
             val received = mutableListOf<String>()
             val ingress =
-                DiscordIngress(platform) { _, message, _ ->
-                    received += message.id
+                DiscordIngress(platform) {
+                    received += it.message.id
                 }
 
             ingress.receive(message(id = "bot", isBot = true))
@@ -275,7 +276,7 @@ class DiscordAdapterTest {
     @Test
     fun `unmentioned guild message with attachments is ignored before dedupe`() = runBlocking {
         val received = mutableListOf<String>()
-        val ingress = DiscordIngress(platform) { _, message, _ -> received += message.id }
+        val ingress = DiscordIngress(platform) { received += it.message.id }
         val ignored =
             message(
                 kind = DiscordMessageKind.IGNORED_GUILD_MESSAGE,
@@ -292,8 +293,8 @@ class DiscordAdapterTest {
     fun `guild mention attachments enter turn flow once`() = runBlocking {
         val received = mutableListOf<IncomingMessage>()
         val ingress =
-            DiscordIngress(platform) { _, message, _ ->
-                received += message
+            DiscordIngress(platform) {
+                received += it.message
             }
         val mentioned = message(kind = DiscordMessageKind.GUILD_MENTION, files = listOf(file()))
 
@@ -306,7 +307,7 @@ class DiscordAdapterTest {
     @Test
     fun `attachment-only dm enters turn flow`() = runBlocking {
         val received = mutableListOf<IncomingMessage>()
-        val ingress = DiscordIngress(platform) { _, message, _ -> received += message }
+        val ingress = DiscordIngress(platform) { received += it.message }
 
         ingress.receive(message(text = "  ", files = listOf(file())))
 
@@ -322,23 +323,16 @@ class DiscordAdapterTest {
             val handler =
                 DiscordTurnOutput(
                     scope = runtimeScope,
-                    updateReaction = { id, emoji, add -> reactions += Triple(id, emoji, add) },
+                    updateReaction = { event, emoji, add ->
+                        reactions += Triple(event.message.id, emoji, add)
+                    },
                     send = ::sent,
                 )
-            val messages =
-                (1..2).map {
-                    IncomingMessage(
-                        "m$it",
-                        it.toLong(),
-                        MessageAuthor("user", "User"),
-                        "hello",
-                        IncomingMessageType.EXPLICIT_MENTION,
-                    )
-                }
+            val events = listOf(turnEvent("m1"), turnEvent("m2"))
 
             // Act
-            messages.forEach { handler.markProcessing(it) }
-            messages.forEach { handler.markCompleted(it) }
+            events.forEach { handler.markProcessing(it) }
+            events.forEach { handler.markCompleted(it) }
 
             // Assert
             assertEquals(
@@ -363,17 +357,10 @@ class DiscordAdapterTest {
                 updateReaction = { _, emoji, add -> reactions += emoji to add },
                 send = ::sent,
             )
-        val message =
-            IncomingMessage(
-                "message",
-                1,
-                MessageAuthor("user", "User"),
-                "hello",
-                IncomingMessageType.EXPLICIT_MENTION,
-            )
+        val event = turnEvent("message")
 
-        handler.markProcessing(message)
-        handler.markCompleted(message)
+        handler.markProcessing(event)
+        handler.markCompleted(event)
 
         assertEquals(listOf("👀" to true, "👀" to false, "✅" to true), reactions)
     }
@@ -387,17 +374,10 @@ class DiscordAdapterTest {
                 updateReaction = { _, emoji, add -> reactions += emoji to add },
                 send = ::sent,
             )
-        val message =
-            IncomingMessage(
-                "message",
-                1,
-                MessageAuthor("user", "User"),
-                "hello",
-                IncomingMessageType.EXPLICIT_MENTION,
-            )
+        val event = turnEvent("message")
 
-        handler.markProcessing(message)
-        handler.markFailed(message)
+        handler.markProcessing(event)
+        handler.markFailed(event)
 
         assertEquals(listOf("👀" to true, "👀" to false), reactions)
     }
@@ -415,17 +395,8 @@ class DiscordAdapterTest {
                 },
                 send = ::sent,
             )
-        val message =
-            IncomingMessage(
-                "message",
-                1,
-                MessageAuthor("user", "User"),
-                "hello",
-                IncomingMessageType.EXPLICIT_MENTION,
-            )
-
         handler.begin()
-        handler.markProcessing(message)
+        handler.progress()
         handler.progress("working")
         handler.end()
         handler.end()
@@ -610,18 +581,18 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    incomingMessageQueue(
+                        scope,
+                        coordinator,
+                        InMemoryIncomingMessagesRepository(),
+                        platform,
+                    ),
                     InMemoryChatSessions().chatSubscriptions,
                     Projects(projects, ChatPlatform.DISCORD),
                     usersService(),
                 )
             val sent = mutableListOf<String>()
-            val ingress =
-                DiscordIngress(platform) { conversationId, message, chat ->
-                    usecase.execute(
-                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
-                    )
-                }
+            val ingress = DiscordIngress(platform) { usecase.execute(it) }
 
             val dm = gateway.dm("123456789012345678")
             val channel = dm as MessageChannelUnion
@@ -701,18 +672,18 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    incomingMessageQueue(
+                        scope,
+                        coordinator,
+                        InMemoryIncomingMessagesRepository(),
+                        platform,
+                    ),
                     InMemoryChatSessions().chatSubscriptions,
                     Projects(projects, ChatPlatform.DISCORD),
                     usersService(),
                 )
             val sent = mutableListOf<String>()
-            val ingress =
-                DiscordIngress(platform) { conversationId, message, chat ->
-                    usecase.execute(
-                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
-                    )
-                }
+            val ingress = DiscordIngress(platform) { usecase.execute(it) }
 
             val parent = gateway.guildChannel("123456789012345678", "support")
             val mentioned =
@@ -805,18 +776,18 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    incomingMessageQueue(
+                        scope,
+                        coordinator,
+                        InMemoryIncomingMessagesRepository(),
+                        platform,
+                    ),
                     chatSessions.chatSubscriptions,
                     Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
                     usersService(),
                 )
             val sent = mutableListOf<String>()
-            val ingress =
-                DiscordIngress(platform) { conversationId, message, chat ->
-                    usecase.execute(
-                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
-                    )
-                }
+            val ingress = DiscordIngress(platform) { usecase.execute(it) }
             val parent = gateway.guildChannel("123456789012345678", "support")
             val thread = gateway.thread("thread-1")
             val channel = thread as MessageChannelUnion
@@ -917,18 +888,18 @@ class DiscordAdapterTest {
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
                 ReceiveChatMessageUsecase(
-                    IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository()),
+                    incomingMessageQueue(
+                        scope,
+                        coordinator,
+                        InMemoryIncomingMessagesRepository(),
+                        platform,
+                    ),
                     chatSessions.chatSubscriptions,
                     Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
                     usersService(),
                 )
             val sent = mutableListOf<String>()
-            val ingress =
-                DiscordIngress(platform) { conversationId, message, chat ->
-                    usecase.execute(
-                        ReceiveChatMessageUsecase.Command(conversationId, message, chat)
-                    )
-                }
+            val ingress = DiscordIngress(platform) { usecase.execute(it) }
             val dm = gateway.dm("123456789012345678")
             val channel = dm as MessageChannelUnion
             `when`(channel.name).thenReturn("discord-user")
@@ -1000,6 +971,19 @@ class DiscordAdapterTest {
 
     private fun sent(text: String): DiscordSentMessage =
         DiscordSentMessage("sent", text.length.toLong())
+
+    private fun turnEvent(id: String) =
+        ChatMessageEvent(
+            "channel",
+            null,
+            IncomingMessage(
+                id,
+                1,
+                MessageAuthor("user", "User"),
+                "hello",
+                IncomingMessageType.EXPLICIT_MENTION,
+            ),
+        )
 
     private fun file() =
         IncomingChatFile(

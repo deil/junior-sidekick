@@ -2,6 +2,8 @@ package com.github.uncomplexco.sidekick
 
 import com.github.uncomplexco.sidekick.adapters.http.webui.SidekickProfileController
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import org.junit.jupiter.api.Test
@@ -24,6 +26,7 @@ class EnableSidekickTest {
     @Test
     fun contextLoads() {
         kotlin.test.assertEquals(ChatPlatform.SLACK, selectedChatPlatform)
+        assertTrue(webContext.getBeansOfType(ChatPlatformAdapter::class.java).isEmpty())
     }
 
     @Test

@@ -55,8 +55,8 @@ class SlackThreadHistoryTest {
     private fun loadHistory(vararg replies: Message): HistoryRead {
         val loaded = CompletableDeferred<List<ChatMessage>>()
         val harness =
-            SlackSubsystemHarness(dir) { session, _, chat, _ ->
-                loaded.complete(chat.loadHistory(session))
+            SlackSubsystemHarness(dir) { session, events, chat, _ ->
+                loaded.complete(chat.loadHistory(events.single(), session))
             }
         return harness.use {
             it.slack.threadReplies = {

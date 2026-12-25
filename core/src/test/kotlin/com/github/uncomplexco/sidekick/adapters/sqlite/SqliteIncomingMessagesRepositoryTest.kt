@@ -3,17 +3,17 @@ package com.github.uncomplexco.sidekick.adapters.sqlite
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.BatchKey
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.chat.SteeringInput
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.assertEquals
@@ -27,7 +27,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import org.mockito.Mockito.mock
 
 class SqliteIncomingMessagesRepositoryTest {
     @TempDir lateinit var dir: Path
@@ -106,29 +105,33 @@ class SqliteIncomingMessagesRepositoryTest {
             val active = CompletableDeferred<SteeringInbox>()
             val finish = CompletableDeferred<Unit>()
             val queue =
-                IncomingMessageQueue(
+                incomingMessageQueue(
                     SidekickCoroutineScope(CoroutineScope(job)),
                     store,
-                ) { _, _, _, inbox ->
+                ) { _, _, inbox ->
                     check(active.complete(inbox)) { "A second batch was dispatched" }
                     finish.await()
                 }
             val id = ConversationId("channel", "thread")
-            val chat = mock(ChatPlatformAdapter::class.java)
+            val rootEvent = ChatMessageEvent("channel", null, storedRoot)
+            val liveEvent = ChatMessageEvent("channel", "thread", live)
 
             try {
-                queue.enqueue(root.conversationId, id, storedRoot, chat)
+                queue.enqueue(root.conversationId, id, storedRoot, ChatPlatform.SLACK)
                 val inbox = active.await()
 
                 // Act
-                queue.enqueue(root.conversationId, id, storedRoot, chat)
-                queue.enqueue(conversation, id, live, chat)
+                queue.enqueue(root.conversationId, id, storedRoot, ChatPlatform.SLACK)
+                queue.enqueue(conversation, id, live, ChatPlatform.SLACK)
                 val drained = assertIs<SteeringInput.Messages>(inbox.drain())
                 finish.complete(Unit)
                 job.children.toList().forEach { it.join() }
 
                 // Assert
-                assertEquals(listOf(stored, storedRoot, live), drained.messages)
+                assertEquals(
+                    listOf(ChatMessageEvent("channel", "thread", stored), rootEvent, liveEvent),
+                    drained.events,
+                )
                 assertTrue(open().drain(setOf(key, root)).isEmpty())
             } finally {
                 job.cancelAndJoin()

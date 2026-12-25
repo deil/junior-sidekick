@@ -318,6 +318,17 @@ class DefaultAgentToolCatalogTest {
     }
 
     @Test
+    fun `a non-chat turn does not bind Discord history without a chat source`() = runBlocking {
+        val fixture = ToolCatalogFixture(root)
+        val execution =
+            fixture.execution(chat = CatalogDiscordChat(), headless = true, chatSource = null)
+
+        val tools = fixture.catalog.bindOrchestrator(execution).names()
+
+        assertFalse(tools.any { it.startsWith("discord") })
+    }
+
+    @Test
     fun `Discord channel history uses the turn channel when the session channel differs`() =
         runBlocking {
             val fixture = ToolCatalogFixture(root)

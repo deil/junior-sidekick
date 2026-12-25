@@ -12,11 +12,12 @@ import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
 import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
@@ -405,6 +406,7 @@ class TaskToolTest {
 }
 
 private class RecordingChatPlatform : ChatPlatformAdapter {
+    override val platform = ChatPlatform.SLACK
     override val botUsername = "USIDEKICK"
     val continuedWith = mutableListOf<String?>()
     private val output =
@@ -417,21 +419,22 @@ private class RecordingChatPlatform : ChatPlatformAdapter {
 
             override fun end() = Unit
 
-            override suspend fun markProcessing(message: IncomingMessage) = Unit
+            override suspend fun markProcessing(event: ChatMessageEvent) = Unit
 
             override suspend fun deliver(
                 response: AgentResponse,
                 metadata: ResponseMetadata,
             ): PublishedMessage = PublishedMessage("reply", 1)
 
-            override suspend fun markCompleted(message: IncomingMessage) = Unit
+            override suspend fun markCompleted(event: ChatMessageEvent) = Unit
 
-            override suspend fun markFailed(message: IncomingMessage) = Unit
+            override suspend fun markFailed(event: ChatMessageEvent) = Unit
         }
-    override val turn = ChatTurn(delivery = output, lifecycle = output)
+    val turn = ChatTurn(delivery = output, lifecycle = output)
 
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        emptyList()
+    override fun openTurn(event: ChatMessageEvent): ChatTurn = turn
+
+    override fun openTurn(destination: ChatDestination): ChatTurn = turn
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,

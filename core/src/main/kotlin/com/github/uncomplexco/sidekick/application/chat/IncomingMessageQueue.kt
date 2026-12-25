@@ -2,9 +2,8 @@ package com.github.uncomplexco.sidekick.application.chat
 
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
-import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
 import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import com.github.uncomplexco.sidekick.ports.PendingIncomingMessage
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,14 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.stereotype.Component
 
 sealed interface SteeringInput {
-    data class Messages(
-        val messages: List<IncomingMessage>,
-        val messageChats: Map<IncomingMessage, ChatPlatformAdapter> = emptyMap(),
-    ) : SteeringInput
+    data class Messages(val events: List<ChatMessageEvent>) : SteeringInput
 
     data object StopRequested : SteeringInput
 }
@@ -33,27 +27,18 @@ fun interface SteeringInbox {
     fun stopRequested(): Boolean = false
 }
 
-@Component
-class IncomingMessageQueue
-internal constructor(
+class IncomingMessageQueue(
     private val scope: SidekickCoroutineScope,
     private val messages: IncomingMessagesRepository,
+    private val findChat: (ChatPlatform) -> ChatPlatformAdapter?,
     private val handleBatch:
-        suspend (ConversationId, IncomingBatch, ChatPlatformAdapter, SteeringInbox) -> Unit,
+        suspend (
+            ConversationId,
+            List<ChatMessageEvent>,
+            ChatPlatformAdapter,
+            SteeringInbox,
+        ) -> Unit,
 ) {
-    @Autowired
-    constructor(
-        scope: SidekickCoroutineScope,
-        turnCoordinator: TurnCoordinator,
-        messages: IncomingMessagesRepository,
-    ) : this(
-        scope,
-        messages,
-        { conversationId, batch, chat, inbox ->
-            turnCoordinator.run(TurnTrigger.Incoming(conversationId, batch, chat), inbox)
-        },
-    )
-
     private val activeConsumers = mutableMapOf<String, ConsumerState>()
     private val mutex = Mutex()
 
@@ -61,7 +46,7 @@ internal constructor(
         chatConversationId: ChatConversationId,
         conversationId: ConversationId,
         message: IncomingMessage,
-        chat: ChatPlatformAdapter,
+        projectPlatform: ChatPlatform,
     ): Boolean {
         log.debug(
             "{} @{}: {}",
@@ -82,13 +67,13 @@ internal constructor(
             ) {
                 return@withLock false
             }
-            val id = messages.append(key, message)
+            messages.append(key, message)
             val active = activeConsumers[sessionUid]
             val consumer = active ?: ConsumerState(key)
-            consumer.pendingChats.getOrPut(key) { mutableMapOf() }[id] = chat
+            consumer.pendingKeys += key
             if (active == null) {
                 activeConsumers[sessionUid] = consumer
-                startQueueConsumer(conversationId, consumer)
+                startQueueConsumer(conversationId, projectPlatform, consumer)
             }
             true
         }
@@ -100,7 +85,7 @@ internal constructor(
                 val stopsActiveTurn =
                     consumer.replyKey.matches(conversationId, conversationId.threadId)
                 val discarded =
-                    consumer.pendingChats.keys.filterTo(mutableSetOf()) {
+                    consumer.pendingKeys.filterTo(mutableSetOf()) {
                         it.matches(conversationId, conversationId.threadId)
                     }
                 if (stopsActiveTurn) {
@@ -109,7 +94,7 @@ internal constructor(
                 }
                 if (discarded.isNotEmpty()) {
                     messages.drain(discarded)
-                    consumer.pendingChats.keys.removeAll(discarded)
+                    consumer.pendingKeys.removeAll(discarded)
                     log.info("{} stop requested", conversationId.logLabel())
                 }
             }
@@ -117,11 +102,24 @@ internal constructor(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun startQueueConsumer(conversationId: ConversationId, consumer: ConsumerState) {
+    private fun startQueueConsumer(
+        conversationId: ConversationId,
+        projectPlatform: ChatPlatform,
+        consumer: ConsumerState,
+    ) {
         val sessionUid = conversationId.lockKey()
         log.info("{} acquired queue consumer", sessionUid)
         scope.launch(Dispatchers.Default) {
             try {
+                val chat = findChat(projectPlatform)
+                if (chat == null) {
+                    log.error(
+                        "{} cannot process pending messages: no chat adapter for {}",
+                        sessionUid,
+                        projectPlatform,
+                    )
+                    return@launch
+                }
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val batch = mutex.withLock {
@@ -148,27 +146,13 @@ internal constructor(
                                 if (consumer.stopRequested)
                                     return@withLock SteeringInput.StopRequested
 
-                                val pending = drainPending(consumer)
-                                SteeringInput.Messages(
-                                    pending.map { it.message },
-                                    pending.associate { it.message to it.chat },
-                                )
+                                SteeringInput.Messages(drainPending(consumer).map { it.toEvent() })
                             }
                         }
 
                     try {
                         currentCoroutineContext().ensureActive()
-                        val first = batch.first()
-                        handleBatch(
-                            conversationId,
-                            IncomingBatch(
-                                first.key.conversationId,
-                                batch.map { it.message },
-                                batch.associate { it.message to it.chat },
-                            ),
-                            first.chat,
-                            inbox,
-                        )
+                        handleBatch(conversationId, batch.map { it.toEvent() }, chat, inbox)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -193,17 +177,14 @@ internal constructor(
         }
     }
 
-    private suspend fun drainPending(consumer: ConsumerState): List<QueuedInput> {
-        val chats = consumer.pendingChats
-        val pending =
-            messages.drain(chats.keys).map { row ->
-                val byId = chats.getValue(row.key)
-                // An existing row can be drained when live input supplies its legacy key's context.
-                QueuedInput(row.key, row.message, byId[row.id] ?: byId.values.first())
-            }
-        chats.clear()
+    private suspend fun drainPending(consumer: ConsumerState): List<PendingIncomingMessage> {
+        val pending = messages.drain(consumer.pendingKeys)
+        consumer.pendingKeys.clear()
         return pending
     }
+
+    private fun PendingIncomingMessage.toEvent(): ChatMessageEvent =
+        ChatMessageEvent(key.conversationId.channelId, key.conversationId.threadId, message)
 
     private fun BatchKey.matches(chat: ChatConversationId, threadId: String?): Boolean =
         conversationId.platform == chat.platform &&
@@ -211,15 +192,9 @@ internal constructor(
             this.threadId == threadId
 
     private class ConsumerState(var replyKey: BatchKey) {
-        val pendingChats = mutableMapOf<BatchKey, MutableMap<Long, ChatPlatformAdapter>>()
+        val pendingKeys = mutableSetOf<BatchKey>()
         @Volatile var stopRequested = false
     }
-
-    private data class QueuedInput(
-        val key: BatchKey,
-        val message: IncomingMessage,
-        val chat: ChatPlatformAdapter,
-    )
 
     companion object {
         private val log = LoggerFactory.getLogger("sidekick.session-messages-queue")

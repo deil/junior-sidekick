@@ -4,12 +4,12 @@ import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +26,6 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.RepeatedTest
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito.mock
 
 class IncomingMessageQueueDrainTest {
     @Nested
@@ -168,28 +167,25 @@ class IncomingMessageQueueDrainTest {
         }
 
         @Test
-        fun `idle key can be acquired with new delivery context and old inbox remains expired`() =
-            queueTest {
-                // Arrange
-                enqueue("first")
-                val first = next()
-                first.finish.complete(Unit)
-                job.children.toList().forEach { it.join() }
-                val newChat = mock(ChatPlatformAdapter::class.java)
+        fun `idle session can be acquired again and old inbox remains expired`() = queueTest {
+            // Arrange
+            enqueue("first")
+            val first = next()
+            first.finish.complete(Unit)
+            job.children.toList().forEach { it.join() }
 
-                // Act
-                enqueue("new", chat = newChat)
-                val second = next()
-                enqueue("pending")
+            // Act
+            enqueue("new")
+            val second = next()
+            enqueue("pending")
 
-                // Assert
-                assertEquals(listOf("new"), second.messages)
-                assertSame(newChat, second.chat)
-                assertFailsWith<IllegalStateException> { first.inbox.drain() }
-                assertEquals(listOf("pending"), second.inbox.drainIds())
-                second.finish.complete(Unit)
-                job.children.toList().forEach { it.join() }
-            }
+            // Assert
+            assertEquals(listOf("new"), second.messages)
+            assertFailsWith<IllegalStateException> { first.inbox.drain() }
+            assertEquals(listOf("pending"), second.inbox.drainIds())
+            second.finish.complete(Unit)
+            job.children.toList().forEach { it.join() }
+        }
     }
 
     @Nested
@@ -342,13 +338,12 @@ class IncomingMessageQueueDrainTest {
                     val job = SupervisorJob()
                     val started = Channel<List<String>>(Channel.UNLIMITED)
                     val finish = CompletableDeferred<Unit>()
-                    val chat = mock(ChatPlatformAdapter::class.java)
                     val queue =
-                        IncomingMessageQueue(
+                        incomingMessageQueue(
                             SidekickCoroutineScope(CoroutineScope(job)),
                             InMemoryIncomingMessagesRepository(),
-                        ) { _, batch, _, _ ->
-                            started.trySend(batch.messages.map { it.id }).getOrThrow()
+                        ) { _, events, _ ->
+                            started.trySend(events.map { it.message.id }).getOrThrow()
                             withContext(NonCancellable) { finish.await() }
                         }
                     val conversationId = ChatConversationId("C123", "thread")
@@ -362,9 +357,19 @@ class IncomingMessageQueueDrainTest {
                             IncomingMessageType.PASSIVE_MESSAGE,
                         )
                     try {
-                        queue.enqueue(conversationId, sessionId, first, chat)
+                        queue.enqueue(
+                            conversationId,
+                            sessionId,
+                            first,
+                            ChatPlatform.SLACK,
+                        )
                         assertEquals(listOf("first"), started.receive())
-                        queue.enqueue(conversationId, sessionId, first.copy(id = "pending"), chat)
+                        queue.enqueue(
+                            conversationId,
+                            sessionId,
+                            first.copy(id = "pending"),
+                            ChatPlatform.SLACK,
+                        )
 
                         // Act
                         job.cancel()
@@ -437,16 +442,15 @@ class IncomingMessageQueueDrainTest {
         val started = Channel<Invocation>(Channel.UNLIMITED)
         val active = ConcurrentHashMap<String, AtomicInteger>()
         val overlaps = AtomicInteger()
-        private val chat = mock(ChatPlatformAdapter::class.java)
         private val queue =
-            IncomingMessageQueue(
+            incomingMessageQueue(
                 SidekickCoroutineScope(CoroutineScope(job)),
                 InMemoryIncomingMessagesRepository(),
-            ) { conversationId, batch, chat, inbox ->
+            ) { conversationId, events, inbox ->
                 val key = conversationId.threadId
                 val count = active.computeIfAbsent(key) { AtomicInteger() }
                 if (count.incrementAndGet() != 1) overlaps.incrementAndGet()
-                val invocation = Invocation(key, batch.messages.map { it.id }, chat, inbox)
+                val invocation = Invocation(key, events.map { it.message.id }, inbox)
                 try {
                     started.send(invocation)
                     invocation.finish.await()
@@ -459,7 +463,6 @@ class IncomingMessageQueueDrainTest {
         suspend fun enqueue(
             value: String,
             key: String? = "key",
-            chat: ChatPlatformAdapter = this.chat,
             channel: String = "C123",
             sessionThreadId: String = key ?: value,
         ): Boolean =
@@ -473,7 +476,7 @@ class IncomingMessageQueueDrainTest {
                     "hello",
                     IncomingMessageType.PASSIVE_MESSAGE,
                 ),
-                chat,
+                ChatPlatform.SLACK,
             )
 
         suspend fun next(): Invocation = started.receive()
@@ -486,7 +489,6 @@ class IncomingMessageQueueDrainTest {
     private class Invocation(
         val key: String,
         val messages: List<String>,
-        val chat: ChatPlatformAdapter,
         val inbox: SteeringInbox,
     ) {
         val finish = CompletableDeferred<Unit>()
@@ -495,6 +497,6 @@ class IncomingMessageQueueDrainTest {
 
     companion object {
         private suspend fun SteeringInbox.drainIds(): List<String> =
-            (drain() as SteeringInput.Messages).messages.map { it.id }
+            (drain() as SteeringInput.Messages).events.map { it.message.id }
     }
 }

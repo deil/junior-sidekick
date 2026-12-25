@@ -1,6 +1,12 @@
 package com.github.uncomplexco.sidekick
 
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.ComponentScan
 import org.springframework.context.annotation.Configuration
@@ -38,4 +44,19 @@ annotation class EnableSidekick
 @PropertySource("classpath:META-INF/sidekick-defaults.properties")
 internal class SidekickConfiguration {
     @Bean(destroyMethod = "close") fun sidekickCoroutineScope() = SidekickCoroutineScope()
+
+    @Bean
+    fun incomingMessageQueue(
+        scope: SidekickCoroutineScope,
+        messages: IncomingMessagesRepository,
+        turns: TurnCoordinator,
+        adapters: ObjectProvider<ChatPlatformAdapter>,
+    ): IncomingMessageQueue =
+        IncomingMessageQueue(
+            scope,
+            messages,
+            findChat = { platform -> adapters.firstOrNull { it.platform == platform } },
+        ) { session, events, chat, inbox ->
+            turns.run(TurnTrigger.Incoming(session, events, chat), inbox)
+        }
 }

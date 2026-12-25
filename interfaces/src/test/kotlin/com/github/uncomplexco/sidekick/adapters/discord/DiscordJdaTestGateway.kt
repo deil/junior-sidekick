@@ -2,10 +2,12 @@ package com.github.uncomplexco.sidekick.adapters.discord
 
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import net.dv8tion.jda.api.JDA
+import net.dv8tion.jda.api.Permission
 import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.MessageHistory
@@ -22,23 +24,31 @@ import net.dv8tion.jda.api.entities.channel.unions.IThreadContainerUnion
 import net.dv8tion.jda.api.entities.channel.unions.MessageChannelUnion
 import net.dv8tion.jda.api.entities.emoji.Emoji
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent
+import net.dv8tion.jda.api.exceptions.ErrorResponseException
+import net.dv8tion.jda.api.exceptions.InsufficientPermissionException
+import net.dv8tion.jda.api.requests.ErrorResponse
+import net.dv8tion.jda.api.requests.Response
 import net.dv8tion.jda.api.requests.RestAction
 import net.dv8tion.jda.api.requests.restaction.CacheRestAction
 import net.dv8tion.jda.api.requests.restaction.MessageCreateAction
 import net.dv8tion.jda.api.requests.restaction.MessageEditAction
 import net.dv8tion.jda.api.requests.restaction.ThreadChannelAction
 import net.dv8tion.jda.api.utils.FileUpload
+import net.dv8tion.jda.api.utils.data.DataObject
 import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.RETURNS_SELF
+import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.withSettings
 
 internal class DiscordJdaTestGateway(guildId: String = "700") {
     val jda = mock(JDA::class.java)
+    val threadCreationAttempts = CopyOnWriteArrayList<Pair<String, String>>()
     val createdThreads = CopyOnWriteArrayList<Pair<String, String>>()
+    val starterMessageReads = CopyOnWriteArrayList<Pair<String, String>>()
     val reactions = CopyOnWriteArrayList<Reaction>()
     val sendAllowedMentions = CopyOnWriteArrayList<Set<Message.MentionType>?>()
     val editAllowedMentions = CopyOnWriteArrayList<Set<Message.MentionType>?>()
@@ -47,6 +57,7 @@ internal class DiscordJdaTestGateway(guildId: String = "700") {
     private val privateChannels = ConcurrentHashMap<String, PrivateChannel>()
     private val activeThreads = ConcurrentHashMap<String, ThreadChannel>()
     private val cachedThreads = ConcurrentHashMap<String, ThreadChannel>()
+    private val starterThreads = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
     data class Reaction(
         val channelId: String,
@@ -119,26 +130,32 @@ internal class DiscordJdaTestGateway(guildId: String = "700") {
         `when`(channel.name).thenReturn(name)
         `when`(channel.type).thenReturn(ChannelType.TEXT)
         `when`(channel.guild).thenReturn(guild)
+        doAnswer {
+                starterMessageReads += id to it.getArgument<String>(0)
+                throw InsufficientPermissionException(channel, Permission.MESSAGE_HISTORY)
+            }
+            .`when`(channel)
+            .retrieveMessageById(anyString())
         guildChannels[id] = channel
         return channel
     }
 
-    fun guildMention(
-        id: String,
-        channel: TextChannel,
-        startedThread: ThreadChannel? = null,
-    ): MessageReceivedEvent = event(id, channel, "<@999> hello", startedThread)
+    fun guildMention(id: String, channel: TextChannel): MessageReceivedEvent =
+        event(id, channel, "<@999> hello")
 
     fun event(
         id: String,
         channel: MessageChannel,
         text: String,
-        startedThread: ThreadChannel? = null,
     ): MessageReceivedEvent {
         val message = historyMessage(id, text)
         `when`(message.channel).thenReturn(channel as MessageChannelUnion)
-        `when`(message.startedThread).thenReturn(startedThread)
         return MessageReceivedEvent(jda, 1, message)
+    }
+
+    fun registerStarterThread(thread: ThreadChannel, parent: TextChannel) {
+        registerThread(thread, parent)
+        starterThreads += parent.id to thread.id
     }
 
     fun thread(id: String): ThreadChannel {
@@ -162,8 +179,17 @@ internal class DiscordJdaTestGateway(guildId: String = "700") {
         setThreadParent(thread, parent)
         val action = mock(ThreadChannelAction::class.java)
         `when`(action.complete()).thenAnswer {
-            createdThreads += parent.id to starterId
+            val key = parent.id to starterId
+            threadCreationAttempts += key
             beforeCreate()
+            if (!starterThreads.add(key)) {
+                val error = ErrorResponse.THREAD_WITH_THIS_MESSAGE_ALREADY_EXISTS
+                val response = mock(Response::class.java)
+                val body = DataObject.empty().put("code", error.code).put("message", error.meaning)
+                `when`(response.optObject()).thenReturn(Optional.of(body))
+                throw ErrorResponseException.create(error, response)
+            }
+            createdThreads += key
             activeThreads[thread.id] = thread
             cachedThreads[thread.id] = thread
             thread

@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.usecases
 
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
@@ -57,6 +58,7 @@ class RunAutomationUsecase(
                     automation = automation,
                     chat = chat,
                     startedAtMs = startedAtMs,
+                    destination = ChatDestination.Channel(run.project.externalRefId),
                 )
             )
         } catch (error: Throwable) {

@@ -219,8 +219,8 @@ class SubscriptionSourcesTest {
             incomingMessageQueue(
                 SidekickCoroutineScope(CoroutineScope(scopeJob)),
                 InMemoryIncomingMessagesRepository(),
-            ) { _, batch, _, _ ->
-                dispatchedIds.addAll(batch.messages.map { it.id })
+            ) { _, events, _ ->
+                dispatchedIds.addAll(events.map { it.message.id })
             }
         private val usecase =
             ReceiveChatMessageUsecase(

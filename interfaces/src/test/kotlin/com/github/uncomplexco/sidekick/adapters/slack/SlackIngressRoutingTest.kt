@@ -5,6 +5,8 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
+import com.github.uncomplexco.sidekick.application.chat.BatchKey
+import com.github.uncomplexco.sidekick.application.chat.ChannelKind
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
@@ -30,6 +32,7 @@ import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.slack.api.bolt.response.Response
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
 import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
+import com.slack.api.model.Conversation
 import com.slack.api.model.Message
 import java.nio.file.Path
 import kotlin.test.assertEquals
@@ -146,8 +149,8 @@ class SlackIngressRoutingTest {
         replyThread: String,
         text: String,
     ) {
-        SlackSubsystemHarness(dir) { _, _, chat, _ ->
-                chat.turn.delivery.deliver(AgentResponse("Answer"))
+        SlackSubsystemHarness(dir) { _, events, chat, _ ->
+                chat.openTurn(events.first()).delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val ts = "1700000022.000"
@@ -253,8 +256,8 @@ class SlackIngressRoutingTest {
         replyThread: String,
         publish: (SlackSubsystemHarness) -> Response,
     ) {
-        SlackSubsystemHarness(dir) { _, _, chat, _ ->
-                chat.turn.delivery.deliver(AgentResponse("Answer"))
+        SlackSubsystemHarness(dir) { _, events, chat, _ ->
+                chat.openTurn(events.first()).delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val expectedEnqueues = listOf(messageId)
@@ -413,6 +416,35 @@ class SlackIngressRoutingTest {
                 listOf(IncomingMessageType.EXPLICIT_MENTION),
                 batch.messages.map { it.type },
             )
+        }
+    }
+
+    @Test
+    fun `Slack group DM discovery preserves the root mention legacy queue key`() {
+        val channel = "G100"
+        val root = "1700000001.000"
+        SlackSubsystemHarness(dir).use { slack ->
+            slack.slack.channelDetails = {
+                ConversationsInfoResponse().apply {
+                    isOk = true
+                    this.channel =
+                        Conversation().apply {
+                            id = "G100"
+                            isMpim = true
+                        }
+                }
+            }
+
+            val ack = slack.publishAppMention(channel, root, "<@USIDEKICK> deploy status")
+            slack.awaitQueueIdle()
+
+            assertEquals(200, ack.statusCode)
+            assertEquals(ChannelKind.GROUP_DM, assertNotNull(slack.project(channel)).channelKind)
+            assertEquals(
+                BatchKey.Single(ChatConversationId(channel), root),
+                slack.enqueued.single().key,
+            )
+            assertEquals(ConversationId(channel, root), slack.dispatched.single().conversationId)
         }
     }
 
@@ -664,24 +696,57 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `thread reply steers the active root mention without starting another turn`() {
-        val steering = SteeringScript()
-        SlackSubsystemHarness(dir) { _, _, _, inbox -> steering.runBatch(inbox) }
+        val started = CompletableDeferred<Unit>()
+        val allowDrain = CompletableDeferred<Unit>()
+        val steered = CompletableDeferred<List<String>>()
+        val coordinator = slackTurnCoordinator { _, _, _, steering ->
+            check(started.complete(Unit)) { "Unexpected second turn" }
+            allowDrain.await()
+            steered.complete(checkNotNull(steering.drain()).messages.map { it.id })
+            TurnExecutionResult.Completed(
+                AgentResponse("Answer"),
+                AgentStats("normal", AgentUsageStats()),
+            )
+        }
+        SlackSubsystemHarness(dir) { conversation, events, chat, inbox ->
+                coordinator.run(TurnTrigger.Incoming(conversation, events, chat), inbox)
+            }
             .use { slack ->
                 val root = "1700000025.000"
                 val reply = "1700000026.000"
-                slack.publishAppMention("C400", root, "<@USIDEKICK> start")
-                await(steering.turnStarted)
+                val mentionAck = slack.publishAppMention("C400", root, "<@USIDEKICK> start")
+                await(started)
 
-                slack.publishMessage("C400", reply, "clarification", threadTs = root)
+                val replyAck = slack.publishMessage("C400", reply, "clarification", threadTs = root)
                 slack.awaitFifo()
-                steering.allowDrain.complete(Unit)
+                allowDrain.complete(Unit)
                 slack.awaitQueueIdle()
 
-                assertEquals(listOf(reply), steering.steeredIds)
+                assertEquals(listOf(200, 200), listOf(mentionAck.statusCode, replyAck.statusCode))
+                assertEquals(
+                    listOf(root, reply),
+                    runBlocking { withTimeout(5_000) { steered.await() } },
+                )
                 val batch = slack.dispatched.single()
                 assertEquals(ConversationId("C400", root), batch.conversationId)
                 assertEquals(ChatConversationId("C400"), batch.chatConversationId)
                 assertEquals(listOf(root), batch.messages.map { it.id })
+                val answer = slack.slack.replies.single()
+                assertEquals(
+                    Triple("C400", root, "Answer"),
+                    Triple(answer.channel, answer.threadTs, answer.text),
+                )
+                assertEquals(
+                    listOf(
+                        SlackActivityApi.ReactionCall(true, "C400", root, "eyes"),
+                        SlackActivityApi.ReactionCall(true, "C400", reply, "eyes"),
+                        SlackActivityApi.ReactionCall(false, "C400", root, "eyes"),
+                        SlackActivityApi.ReactionCall(true, "C400", root, "white_check_mark"),
+                        SlackActivityApi.ReactionCall(false, "C400", reply, "eyes"),
+                        SlackActivityApi.ReactionCall(true, "C400", reply, "white_check_mark"),
+                    ),
+                    slack.slack.reactions,
+                )
             }
     }
 
@@ -936,7 +1001,9 @@ class SlackIngressRoutingTest {
                         turnStarted.complete(Unit)
                         allowDrain.await()
                         steeredIds =
-                            assertIs<SteeringInput.Messages>(inbox.drain()).messages.map { it.id }
+                            assertIs<SteeringInput.Messages>(inbox.drain()).events.map {
+                                it.message.id
+                            }
                     },
                     {},
                 )

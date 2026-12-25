@@ -2,6 +2,7 @@ package com.github.uncomplexco.sidekick.application.turn
 
 import com.github.uncomplexco.sidekick.application.agent.koog.ConnectedMcpServer
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.context.ProjectContext
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -26,7 +27,7 @@ data class TurnContext(
     var sessionFiles: List<SessionFileRef>,
     val aiModelProfile: AiModelProfile,
     val headless: Boolean = false,
-    val chatChannelId: String? = null,
+    val chatSource: ChatSourceScope? = null,
 )
 
 data class RecordedTurn(

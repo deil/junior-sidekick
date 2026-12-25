@@ -10,7 +10,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -27,8 +26,8 @@ import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifi
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.ports.UsersRepository
+import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
@@ -88,11 +87,11 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Ada", "ada@example.com", "THOME", false, true))
             )
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -119,8 +118,8 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val harness = harness(config, users)
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
+        val harness = harness(config, users, chat)
 
         // Act
         val result =
@@ -154,8 +153,8 @@ class ChatUserAdmissionTest {
                 )
             )
             val original = users.findByChatId("U123")
-            val harness = harness(config, users)
             val chat = StubChatAdapter()
+            val harness = harness(config, users, chat)
 
             // Act
             harness.runAndWait(command(chat))
@@ -177,8 +176,8 @@ class ChatUserAdmissionTest {
         val users = sqliteUsersRepository(config)
         users.add(User("Ada", "ada@example.com", "google-ada", Instant.EPOCH, chatId = "U123"))
         val original = users.findByChatId("U123")!!
-        val harness = harness(config, users)
         val chat = StubChatAdapter()
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -221,7 +220,6 @@ class ChatUserAdmissionTest {
             )
         )
         val original = users.findByChatId("U123")!!
-        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
@@ -229,6 +227,7 @@ class ChatUserAdmissionTest {
                         ChatUserDetails("Slack Ada", "different@example.com", "THOME", false, false)
                 )
             )
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -257,8 +256,8 @@ class ChatUserAdmissionTest {
         val users = sqliteUsersRepository(config)
         users.add(User("Ada", null, null, Instant.EPOCH, chatId = "U123", isBot = false))
         val original = users.findByChatId("U123")!!
-        val harness = harness(config, users)
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", null, "THOME")))
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -282,13 +281,13 @@ class ChatUserAdmissionTest {
             User("Web Ada", "ada@example.com", "google-ada", Instant.parse("2026-11-01T12:00:00Z"))
         )
         val original = users.findAllByIdpId("google-ada").single()
-        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
                     "U123" to ChatUserDetails("Slack Ada", "ada@example.com", "THOME", false, false)
                 )
             )
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -313,11 +312,11 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Build bot", null, "TEXTERNAL", true, false))
             )
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -338,7 +337,6 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val harness = harness(config, users)
         val chat =
             StubChatAdapter(
                 mapOf(
@@ -346,6 +344,7 @@ class ChatUserAdmissionTest {
                     "U456" to ChatUserDetails("Grace", null),
                 )
             )
+        val harness = harness(config, users, chat)
         val thread = ChatConversationId("C123", "1700000000.000")
 
         // Act
@@ -374,8 +373,8 @@ class ChatUserAdmissionTest {
         // Arrange
         val config = config()
         val users = sqliteUsersRepository(config)
-        val harness = harness(config, users)
         val chat = StubChatAdapter()
+        val harness = harness(config, users, chat)
 
         // Act
         harness.runAndWait(command(chat))
@@ -394,12 +393,6 @@ class ChatUserAdmissionTest {
             val users = sqliteUsersRepository(config)
             val agentStarted = CompletableDeferred<Unit>()
             val allowDrain = CompletableDeferred<Unit>()
-            val harness =
-                harness(config, users) { steering ->
-                    agentStarted.complete(Unit)
-                    allowDrain.await()
-                    steering.drain()
-                }
             val chat =
                 StubChatAdapter(
                     mapOf(
@@ -407,6 +400,12 @@ class ChatUserAdmissionTest {
                         "U456" to ChatUserDetails("Grace", "grace@example.com"),
                     )
                 )
+            val harness =
+                harness(config, users, chat) { steering ->
+                    agentStarted.complete(Unit)
+                    allowDrain.await()
+                    steering.drain()
+                }
             val thread = ChatConversationId("C123", "1700000000.000")
 
             // Act
@@ -444,13 +443,13 @@ class ChatUserAdmissionTest {
             val users = sqliteUsersRepository(config)
             val agentStarted = CompletableDeferred<Unit>()
             val allowDrain = CompletableDeferred<Unit>()
+            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
             val harness =
-                harness(config, users) { steering ->
+                harness(config, users, chat) { steering ->
                     agentStarted.complete(Unit)
                     allowDrain.await()
                     steering.drain()
                 }
-            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
             val thread = ChatConversationId("C123", "1700000000.000")
 
             // Act
@@ -483,6 +482,7 @@ class ChatUserAdmissionTest {
     private fun harness(
         config: AgentConfig,
         users: UsersRepository,
+        chat: StubChatAdapter,
         duringExecution: suspend (AgentSteering) -> Unit = {},
     ): Harness {
         config.botUsername = "UBOT"
@@ -511,20 +511,16 @@ class ChatUserAdmissionTest {
                 StubSkillsCatalog(),
             )
         val job = SupervisorJob()
-        val queue =
-            IncomingMessageQueue(
+        val usecase =
+            ChatIngressFixture(
                 SidekickCoroutineScope(CoroutineScope(job)),
                 coordinator,
-                InMemoryIncomingMessagesRepository(),
-            )
-        val usecase =
-            ReceiveChatMessageUsecase(
-                queue,
+                chat,
                 InMemoryChatSessions().chatSubscriptions,
                 Projects(InMemoryProjectsRepository(), ChatPlatform.SLACK),
                 UsersService(users, clock),
             )
-        return Harness(usecase, job)
+        return Harness(usecase.receive, job)
     }
 
     private class Harness(

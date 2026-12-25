@@ -4,11 +4,14 @@ import com.github.uncomplexco.sidekick.adapters.slack.SlackActivityApi
 import com.github.uncomplexco.sidekick.adapters.slack.SlackAutomationDispatcher
 import com.github.uncomplexco.sidekick.adapters.slack.SlackBotIdentity
 import com.github.uncomplexco.sidekick.adapters.slack.SlackBotProfile
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.slack.api.Slack
 import com.slack.api.bolt.AppConfig
 import com.slack.api.methods.response.users.UsersInfoResponse
 import com.slack.api.model.User
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import org.junit.jupiter.api.Test
@@ -31,11 +34,16 @@ class SlackBootWiringTest {
     @Autowired lateinit var profile: SlackBotProfile
     @Autowired lateinit var automationDispatcher: SlackAutomationDispatcher
     @Autowired internal lateinit var slack: SlackActivityApi
+    @Autowired lateinit var adapters: List<ChatPlatformAdapter>
 
     @Test
     fun `Slack startup resolves bot identity after a transient user lookup failure`() {
         assertEquals(SlackBotIdentity("Sidekick", "USIDEKICK", "T123"), profile.identity)
         assertEquals(listOf("USIDEKICK", "USIDEKICK"), slack.requestedUsers)
+        assertEquals(
+            "USIDEKICK",
+            assertIs<SlackBackedChatPlatformAdapter>(adapters.single()).botUsername,
+        )
     }
 }
 

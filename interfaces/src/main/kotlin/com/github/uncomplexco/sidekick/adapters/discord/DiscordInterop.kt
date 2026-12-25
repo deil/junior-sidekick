@@ -3,20 +3,10 @@ package com.github.uncomplexco.sidekick.adapters.discord
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
-import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
-import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
-import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
-import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
-import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
-import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
@@ -38,61 +28,10 @@ internal data class DiscordSentMessage(
     val createdAtMs: Long,
 )
 
-internal class DiscordChatPlatformAdapter(
-    private val platform: DiscordPlatformService,
-    private val event: ChatMessageEvent,
-    private val projectChannelDetails: ChatChannelDetails,
-    output: DiscordTurnOutput,
-) : DiscordBackedChatPlatformAdapter {
-    override val botUsername: String
-        get() = platform.botUsername
-
-    override val turn = ChatTurn(delivery = output, lifecycle = output)
-
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        emptyList()
-
-    override suspend fun loadUserDetails(chatId: String): ChatUserDetails? = null
-
-    override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
-        projectChannelDetails.takeIf {
-            channelId == event.channelId
-        }
-
-    override suspend fun loadChannelHistory(
-        projectChannelId: String,
-        limit: Int,
-        cursor: String?,
-    ): DiscordChannelHistoryPage {
-        requireProjectChannel(projectChannelId)
-        return platform.loadChannelHistory(event, limit, cursor)
-    }
-
-    override suspend fun loadThreadHistory(
-        projectChannelId: String,
-        threadId: String,
-        limit: Int,
-        cursor: String?,
-    ): DiscordThreadHistoryPage {
-        requireProjectChannel(projectChannelId)
-        return platform.loadThreadHistory(projectChannelId, threadId, limit, cursor)
-    }
-
-    private fun requireProjectChannel(projectChannelId: String) {
-        require(projectChannelId == event.channelId) {
-            "Discord channel $projectChannelId is outside this adapter's project."
-        }
-    }
-
-    override suspend fun ingestFiles(
-        conversationId: ConversationId,
-        files: List<IncomingChatFile>,
-    ): List<IncomingChatFile> = platform.ingestFiles(conversationId, files)
-}
-
 internal class DiscordTurnOutput(
     scope: SidekickCoroutineScope,
-    private val updateReaction: suspend (String, String, Boolean) -> Unit = { _, _, _ -> },
+    private val updateReaction: suspend (ChatMessageEvent, String, Boolean) -> Unit = { _, _, _ ->
+    },
     private val startTyping: () -> AutoCloseable = { AutoCloseable {} },
     private val upload: suspend (ReplyAttachment) -> DiscordSentMessage = {
         error("File upload is not configured")
@@ -126,30 +65,29 @@ internal class DiscordTurnOutput(
         typingHeartbeat = null
     }
 
-    override suspend fun markProcessing(message: IncomingMessage) {
-        updateReaction(message.id, PROCESSING_REACTION, add = true)
-        progress()
+    override suspend fun markProcessing(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = true)
     }
 
     override suspend fun reportStatus(text: String, key: String, refresh: (() -> String)?) {
         messages.report(text, key, refresh)
     }
 
-    override suspend fun markCompleted(message: IncomingMessage) {
-        updateReaction(message.id, PROCESSING_REACTION, add = false)
-        updateReaction(message.id, COMPLETED_REACTION, add = true)
+    override suspend fun markCompleted(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = false)
+        updateReaction(event, COMPLETED_REACTION, add = true)
     }
 
-    override suspend fun markFailed(message: IncomingMessage) {
-        updateReaction(message.id, PROCESSING_REACTION, add = false)
+    override suspend fun markFailed(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = false)
     }
 
     private suspend fun updateReaction(
-        messageId: String,
+        event: ChatMessageEvent,
         emoji: String,
         add: Boolean,
     ) {
-        runCatching { updateReaction.invoke(messageId, emoji, add) }
+        runCatching { updateReaction.invoke(event, emoji, add) }
             .onFailure { log.warn("Discord processing reaction update failed", it) }
     }
 

@@ -33,6 +33,8 @@ Treat the bot token as a password. If it appears in a log, terminal transcript, 
 
 Channel permission overrides can deny permissions granted at the server level. Check the target channel if the bot can respond elsewhere but not there.
 
+Read Message History supports history tools and reactions. Creating a thread from a new mention does not need that permission.
+
 ## Configure Sidekick
 
 Set these environment variables in the Sidekick process:

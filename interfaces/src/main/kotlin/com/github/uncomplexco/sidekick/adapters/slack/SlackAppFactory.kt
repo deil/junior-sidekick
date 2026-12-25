@@ -3,7 +3,6 @@ package com.github.uncomplexco.sidekick.adapters.slack
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
@@ -373,10 +372,9 @@ private suspend fun ReceiveChatMessageUsecase.receiveSlack(
     slack: SlackPlatformService,
     message: SlackIncomingMessage,
 ) {
-    val event =
-        ChatMessageEvent(
-            message.conversation.channelId,
-            message.conversation.threadId,
+    execute(
+        ReceiveChatMessageUsecase.Command(
+            message.conversation,
             IncomingMessage(
                 id = message.messageTs,
                 createdAtMs = slackTsToMillis(message.messageTs),
@@ -385,12 +383,7 @@ private suspend fun ReceiveChatMessageUsecase.receiveSlack(
                 type = message.type,
                 files = message.files,
             ),
-        )
-    execute(
-        ReceiveChatMessageUsecase.Command(
-            message.conversation,
-            event.message,
-            SlackChatPlatformAdapter(slack, event),
+            slack,
         )
     )
 }

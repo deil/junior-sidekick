@@ -4,10 +4,11 @@ import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.BatchKey
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.IncomingBatch
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Project
@@ -24,7 +25,6 @@ import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryUsersRepository
-import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.Slack
@@ -61,7 +61,7 @@ internal class SlackSubsystemHarness(
     onBatch:
         suspend (
             ConversationId,
-            IncomingBatch,
+            List<ChatMessageEvent>,
             ChatPlatformAdapter,
             SteeringInbox,
         ) -> Unit =
@@ -94,21 +94,6 @@ internal class SlackSubsystemHarness(
     private val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
     private val eventExecutor = SlackEventExecutor()
     private val config = AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString())
-    private val queue =
-        incomingMessageQueue(scope, recordedEnqueued) { conversationId, batch, chat, inbox ->
-            synchronized(recordedDispatched) {
-                recordedDispatched +=
-                    DispatchedBatch(conversationId, batch.conversationId, batch.messages)
-            }
-            onBatch(conversationId, batch, chat, inbox)
-        }
-    private val receiveChatMessage =
-        ReceiveChatMessageUsecase(
-            queue,
-            chatSessions.chatSubscriptions,
-            Projects(projectsRepo, ChatPlatform.SLACK),
-            UsersService(usersRepo),
-        )
     private val fileIngestor =
         SlackFileIngestor(
             "xoxb-test",
@@ -146,6 +131,30 @@ internal class SlackSubsystemHarness(
                 SlackApiClientImpl(),
                 ChatUiRenderer(),
                 SlackBotProfile(),
+            )
+        val queue =
+            IncomingMessageQueue(
+                scope,
+                recordedEnqueued,
+                findChat = mapOf(slackPlatform.platform to slackPlatform)::get,
+            ) { conversationId, events, chat, inbox ->
+                val first = events.first()
+                synchronized(recordedDispatched) {
+                    recordedDispatched +=
+                        DispatchedBatch(
+                            conversationId,
+                            ChatConversationId(first.channelId, first.threadId),
+                            events.map { it.message },
+                        )
+                }
+                onBatch(conversationId, events, chat, inbox)
+            }
+        val receiveChatMessage =
+            ReceiveChatMessageUsecase(
+                queue,
+                chatSessions.chatSubscriptions,
+                Projects(projectsRepo, ChatPlatform.SLACK),
+                UsersService(usersRepo),
             )
         app =
             factory.slackApp(

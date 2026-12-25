@@ -2,6 +2,7 @@ package com.github.uncomplexco.sidekick.application.conversation
 
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.context.ProjectContext
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
@@ -46,7 +47,7 @@ class SessionManager(
         files: List<IncomingChatFile>,
         project: ProjectContext,
         headless: Boolean = false,
-        chatChannelId: String = conversationId.channelId,
+        chatSource: ChatSourceScope? = null,
     ): RecordedTurn =
         store.withSessionLock(conversationId) {
             val chronologicalMessages = messages.sortedBy { it.createdAtMs }
@@ -80,7 +81,7 @@ class SessionManager(
                         sessionFiles = state.files,
                         aiModelProfile = state.aiModel,
                         headless = headless,
-                        chatChannelId = chatChannelId,
+                        chatSource = chatSource,
                     ),
                 messages = messages,
             )

@@ -4,6 +4,17 @@ type: Domain
 
 # Discord
 
+## Reply routing
+
+The first event sets the turn's reply target. DMs stay in the source channel;
+if the channel leaves JDA's cache, Sidekick reopens the sender's DM. Replies
+in a thread use that thread. A guild mention outside a thread uses a thread
+under the starter message, resolved only when Sidekick sends typing, progress,
+or a reply. Sidekick uses a cached starter thread or attempts creation directly,
+without reading the starter message. If Discord reports that the starter already
+has a thread, Sidekick looks for that active thread. A message already in a
+thread only looks up its thread.
+
 ## Todo delivery
 
 Sidekick publishes `Todo` updates in the same reply target as its final response:

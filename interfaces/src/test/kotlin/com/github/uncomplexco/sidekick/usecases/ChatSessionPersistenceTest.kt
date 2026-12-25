@@ -26,7 +26,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -52,7 +51,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnParticipationReason
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
@@ -104,7 +103,7 @@ class ChatSessionPersistenceTest {
         platform: ChatPlatform
     ) = runBlocking {
         val fixture = Fixture(dir, platform)
-        val chat = threadChat()
+        val chat = threadChat(platform)
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
         val routesDuringModelCalls = mutableListOf<Set<String>>()
         val model =
@@ -113,7 +112,7 @@ class ChatSessionPersistenceTest {
                 routesDuringModelCalls += fixture.subscribedUids()
             }
         val history = spy(ConversationStateChatHistoryProvider(fixture.store))
-        val ingress = fixture.koogIngress(model, history)
+        val ingress = fixture.koogIngress(chat, model, history)
         val command = firstMention(platform, chat)
 
         withTimeout(10_000) { ingress.run(command) }
@@ -139,7 +138,7 @@ class ChatSessionPersistenceTest {
         platform: ChatPlatform
     ) = runBlocking {
         val fixture = Fixture(dir, platform)
-        val chat = threadChat()
+        val chat = threadChat(platform)
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
         val model =
             QueuedPromptExecutor(
@@ -149,7 +148,7 @@ class ChatSessionPersistenceTest {
                     sessionsDuringModelCalls += fixture.persistence.committedSessions()
                 },
             )
-        val ingress = fixture.koogIngress(model)
+        val ingress = fixture.koogIngress(chat, model)
         withTimeout(10_000) { ingress.run(firstMention(platform, chat)) }
         val original = fixture.persistence.committedSessions().single()
         val followUp =
@@ -196,14 +195,18 @@ class ChatSessionPersistenceTest {
         expectedFolder: String,
     ) = runBlocking {
         val fixture = Fixture(dir, conversation.platform)
-        val chat = StubChatAdapter(channels = mapOf(conversation.channelId to channelDetails))
+        val chat =
+            StubChatAdapter(
+                platform = conversation.platform,
+                channels = mapOf(conversation.channelId to channelDetails),
+            )
         val sessionsDuringModelCalls = mutableListOf<List<Session>>()
         val model =
             QueuedPromptExecutor(Message.Assistant("First answer", ResponseMetaInfo.Empty)) {
                 sessionsDuringModelCalls += fixture.persistence.committedSessions()
             }
         val history = spy(ConversationStateChatHistoryProvider(fixture.store))
-        val ingress = fixture.koogIngress(model, history)
+        val ingress = fixture.koogIngress(chat, model, history)
         val command =
             incoming(
                 conversation,
@@ -253,7 +256,7 @@ class ChatSessionPersistenceTest {
             Files.writeString(messagesFile, messagesJson)
             Files.writeString(koogFile, koogJson)
             val model = QueuedPromptExecutor(Message.Assistant("Answer", ResponseMetaInfo.Empty))
-            val ingress = fixture.koogIngress(model)
+            val ingress = fixture.koogIngress(chat, model)
             val command =
                 incoming(
                     ChatConversationId("D123"),
@@ -303,11 +306,12 @@ class ChatSessionPersistenceTest {
     @EnumSource(ChatPlatform::class)
     fun `ignored chat input leaves no committed session`(platform: ChatPlatform) = runBlocking {
         val fixture = Fixture(dir, platform)
+        val chat = StubChatAdapter(platform = platform)
         val ingress =
             fixture.ingress(
-                AgentTurnExecutor { _, _, _, _ -> fail("Ignored input reached the agent") }
+                chat,
+                AgentTurnExecutor { _, _, _, _ -> fail("Ignored input reached the agent") },
             )
-        val chat = StubChatAdapter()
         val command =
             incoming(
                 ChatConversationId("channel", "unknown-thread", platform),
@@ -339,9 +343,9 @@ class ChatSessionPersistenceTest {
             fixture.recordLegacyHistory()
             val original =
                 fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
-            val chat = StubChatAdapter()
+            val chat = StubChatAdapter(platform = platform)
             val ingress =
-                fixture.ingress(AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
 
             val result = ingress.run(threadInput(platform, chat, "passive", "What happened next?"))
 
@@ -358,16 +362,17 @@ class ChatSessionPersistenceTest {
         runBlocking {
             val fixture = Fixture(dir, platform)
             fixture.recordLegacyHistory()
-            val chat = threadChat()
+            val chat = threadChat(platform)
             val ingress =
                 fixture.ingress(
+                    chat,
                     AgentTurnExecutor { turn, _, _, _ ->
                         assertEquals(
                             listOf("legacy"),
                             turn.context.conversation.history.messages.map { it.id },
                         )
                         answer("Answer")
-                    }
+                    },
                 )
 
             ingress.run(firstMention(platform, chat))
@@ -390,8 +395,9 @@ class ChatSessionPersistenceTest {
         platform: ChatPlatform
     ) = runBlocking {
         val fixture = Fixture(dir, platform)
-        val ingress = fixture.replyingIngress()
-        val chat = StubChatAdapter(channels = mapOf("channel" to channelDetails))
+        val chat =
+            StubChatAdapter(platform = platform, channels = mapOf("channel" to channelDetails))
+        val ingress = fixture.replyingIngress(chat)
         ingress.run(firstMention(platform, chat))
         val original = fixture.persistence.committedSessions().single()
         val otherSource = SubscriptionSource("test:Other", "other")
@@ -426,8 +432,9 @@ class ChatSessionPersistenceTest {
     fun `explicit mention resumes the same session and history`(platform: ChatPlatform) =
         runBlocking {
             val fixture = Fixture(dir, platform)
-            val initial = fixture.replyingIngress()
-            val chat = StubChatAdapter(channels = mapOf("channel" to channelDetails))
+            val chat =
+                StubChatAdapter(platform = platform, channels = mapOf("channel" to channelDetails))
+            val initial = fixture.replyingIngress(chat)
             initial.run(firstMention(platform, chat))
             val original = fixture.persistence.committedSessions().single()
             initial.run(
@@ -441,11 +448,12 @@ class ChatSessionPersistenceTest {
             )
             val resume =
                 fixture.ingress(
+                    chat,
                     AgentTurnExecutor { turn, _, _, _ ->
                         val history = turn.context.conversation.history.messages
                         assertEquals(listOf("mention", "reply"), history.map { it.id })
                         answer("Resumed")
-                    }
+                    },
                 )
 
             resume.run(
@@ -493,18 +501,23 @@ class ChatSessionPersistenceTest {
             Message.Assistant("Pre-existing Koog reply", ResponseMetaInfo.Empty, id = "koog-old")
         Files.writeString(koogPath, Json.encodeToString(koogMessage) + "\n")
         val fileJson = Json { ignoreUnknownKeys = true }
-        val chat = StubChatAdapter(channelLookup = { error("Existing project was looked up") })
+        val chat =
+            StubChatAdapter(
+                platform = platform,
+                channelLookup = { error("Existing project was looked up") },
+            )
         val priorTranscripts = mutableListOf<List<String>>()
         val priorKoogHistories = mutableListOf<List<Message>>()
         val ingress =
             fixture.ingress(
+                chat,
                 AgentTurnExecutor { turn, _, _, _ ->
                     priorTranscripts += turn.context.conversation.history.messages.map { it.text }
                     priorKoogHistories +=
                         ConversationStateChatHistoryProvider(fixture.store)
                             .load(turn.context.conversation.conversationId.lockKey())
                     answer("Resumed")
-                }
+                },
             )
 
         ingress.run(
@@ -567,11 +580,11 @@ class ChatSessionPersistenceTest {
                 Instant.EPOCH,
             )
         fixture.persistence.subscriptions.subscribe("channel:original-thread", fixture.threadSource)
-        val chat = StubChatAdapter()
+        val chat = StubChatAdapter(platform = ChatPlatform.DISCORD)
 
         val result =
             fixture
-                .replyingIngress()
+                .replyingIngress(chat)
                 .run(
                     threadInput(
                         ChatPlatform.DISCORD,
@@ -594,10 +607,10 @@ class ChatSessionPersistenceTest {
     fun `a failed subscription rolls back the newly inserted session`(platform: ChatPlatform) =
         runBlocking {
             val fixture = Fixture(dir, platform)
-            val chat = threadChat()
+            val chat = threadChat(platform)
             val original = fixture.persistence.sessions.insert("other:thread", null, Instant.EPOCH)
             fixture.persistence.subscriptions.subscribe(original.uid, fixture.threadSource)
-            val ingress = fixture.replyingIngress()
+            val ingress = fixture.replyingIngress(chat)
 
             assertFailsWith<DataAccessException> { ingress.run(firstMention(platform, chat)) }
 
@@ -615,7 +628,7 @@ class ChatSessionPersistenceTest {
             val existing = fixture.recordProject()
             val chat = StubChatAdapter(channelLookup = { error("Existing project was looked up") })
 
-            fixture.replyingIngress().run(firstMention(ChatPlatform.SLACK, chat))
+            fixture.replyingIngress(chat).run(firstMention(ChatPlatform.SLACK, chat))
 
             assertEquals(existing, fixture.committedProject())
             assertEquals(existing.id, fixture.persistence.committedSessions().single().projectId)
@@ -629,7 +642,7 @@ class ChatSessionPersistenceTest {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
             val chat = StubChatAdapter(channels = emptyMap())
             val ingress =
-                fixture.ingress(AgentTurnExecutor { _, _, _, _ -> fail("Discovery failed") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Discovery failed") })
 
             val result = ingress.run(firstMention(ChatPlatform.SLACK, chat))
 
@@ -647,18 +660,18 @@ class ChatSessionPersistenceTest {
     fun `a later message retries missing channel details even with an existing SQLite session`() =
         runBlocking {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
-            val ingress = fixture.replyingIngress()
+            val channelLookups = ArrayDeque(listOf(null, channelDetails))
+            val chat = StubChatAdapter(channelLookup = { channelLookups.removeFirst() })
+            val ingress = fixture.replyingIngress(chat)
             val existing =
                 fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
-            val missing = StubChatAdapter(channels = emptyMap())
-            val failed = ingress.run(firstMention(ChatPlatform.SLACK, missing))
+            val failed = ingress.run(firstMention(ChatPlatform.SLACK, chat))
             val projectAfterFailure = fixture.committedProject()
-            val retry = StubChatAdapter(channels = mapOf("channel" to channelDetails))
 
             ingress.run(
                 threadInput(
                     ChatPlatform.SLACK,
-                    retry,
+                    chat,
                     "retry",
                     "Continue",
                     IncomingMessageType.EXPLICIT_MENTION,
@@ -667,48 +680,51 @@ class ChatSessionPersistenceTest {
 
             assertEquals(ReceiveChatMessageUsecase.Result.ProjectDiscoveryFailed, failed)
             assertNull(projectAfterFailure)
-            assertEquals(listOf("channel"), missing.requestedProjects)
-            assertEquals(listOf("channel"), retry.requestedProjects)
+            assertEquals(listOf("channel", "channel"), chat.requestedProjects)
             assertEquals("support", assertNotNull(fixture.committedProject()).name)
             assertEquals(listOf(existing), fixture.persistence.committedSessions())
             assertEquals(setOf(existing.uid), fixture.subscribedUids())
             assertEquals(listOf("retry"), fixture.userMessageIds(thread))
-            assertEquals(listOf("Answer"), retry.replies)
+            assertEquals(listOf("Answer"), chat.replies)
         }
 
     @Test
     fun `throwing discovery leaves the next turn free to discover and subscribe`() = runBlocking {
         val fixture = Fixture(dir, ChatPlatform.SLACK)
-        val unavailable = StubChatAdapter(channelLookup = { error("lookup failed") })
-        val ingress = fixture.replyingIngress()
+        val channelLookups =
+            ArrayDeque<() -> ChatChannelDetails>(
+                listOf({ error("lookup failed") }, { channelDetails })
+            )
+        val chat = StubChatAdapter(channelLookup = { channelLookups.removeFirst()() })
+        val ingress = fixture.replyingIngress(chat)
         val error =
             assertFailsWith<IllegalStateException> {
-                ingress.run(firstMention(ChatPlatform.SLACK, unavailable))
+                ingress.run(firstMention(ChatPlatform.SLACK, chat))
             }
         val afterFailure = fixture.committedProject()
         val sessionsAfterFailure = fixture.persistence.committedSessions()
         val routesAfterFailure = fixture.subscribedUids()
         val historyAfterFailure = fixture.store.exists(thread)
-        val retry = threadChat()
 
-        ingress.run(firstMention(ChatPlatform.SLACK, retry))
+        ingress.run(firstMention(ChatPlatform.SLACK, chat))
 
         assertEquals("lookup failed", error.message)
         assertNull(afterFailure)
         assertTrue(sessionsAfterFailure.isEmpty())
         assertTrue(routesAfterFailure.isEmpty())
         assertFalse(historyAfterFailure)
-        assertEquals(listOf("channel"), retry.requestedProjects)
+        assertEquals(listOf("channel", "channel"), chat.requestedProjects)
         assertEquals(
             assertNotNull(fixture.committedProject()).id,
             fixture.persistence.committedSessions().single().projectId,
         )
         assertEquals(setOf("channel:thread"), fixture.subscribedUids())
-        assertEquals(listOf("Answer"), retry.replies)
+        assertEquals(listOf("Answer"), chat.replies)
     }
 
-    private fun threadChat() =
+    private fun threadChat(platform: ChatPlatform = ChatPlatform.SLACK) =
         StubChatAdapter(
+            platform = platform,
             channels = mapOf("channel" to channelDetails),
             history =
                 listOf(
@@ -807,7 +823,8 @@ class ChatSessionPersistenceTest {
             Files.writeString(settings, """{"intelligenceLevel":"NORMAL","subscribed":true}""")
         }
 
-        fun replyingIngress() = ingress(AgentTurnExecutor { _, _, _, _ -> answer("Answer") })
+        fun replyingIngress(chat: StubChatAdapter) =
+            ingress(chat, AgentTurnExecutor { _, _, _, _ -> answer("Answer") })
 
         fun userMessageIds(conversation: ConversationId) =
             store
@@ -817,6 +834,7 @@ class ChatSessionPersistenceTest {
                 .map { it.id }
 
         fun koogIngress(
+            chat: StubChatAdapter,
             model: QueuedPromptExecutor,
             history: ConversationStateChatHistoryProvider =
                 ConversationStateChatHistoryProvider(store),
@@ -851,6 +869,7 @@ class ChatSessionPersistenceTest {
                     WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
                 )
             return ingress(
+                chat,
                 AgentTurnExecutor { turn, adapter, chatTurn, steering ->
                     Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
                         withContext(dispatcher) {
@@ -868,11 +887,11 @@ class ChatSessionPersistenceTest {
                                 }
                         }
                     }
-                }
+                },
             )
         }
 
-        fun ingress(agent: AgentTurnExecutor): IngressRunner {
+        fun ingress(chat: StubChatAdapter, agent: AgentTurnExecutor): IngressRunner {
             val manager =
                 SessionManager(
                     store,
@@ -894,15 +913,11 @@ class ChatSessionPersistenceTest {
                     StubSkillsCatalog(),
                 )
             val job = SupervisorJob()
-            val queue =
-                IncomingMessageQueue(
+            val usecase =
+                ChatIngressFixture(
                     SidekickCoroutineScope(CoroutineScope(job)),
                     coordinator,
-                    InMemoryIncomingMessagesRepository(),
-                )
-            val usecase =
-                ReceiveChatMessageUsecase(
-                    queue,
+                    chat,
                     ChatSubscriptions(
                         persistence.sessions,
                         persistence.subscriptions,
@@ -911,7 +926,7 @@ class ChatSessionPersistenceTest {
                     projects,
                     usersService(),
                 )
-            return IngressRunner(usecase, job)
+            return IngressRunner(usecase.receive, job)
         }
     }
 

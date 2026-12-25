@@ -3,12 +3,14 @@ package com.github.uncomplexco.sidekick.testing
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -21,12 +23,16 @@ class StubChatAdapter(
         mapOf("C123" to ChatChannelDetails(ChannelVisibility.PRIVATE)),
     private val history: List<ChatMessage> = emptyList(),
     private val channelLookup: (String) -> ChatChannelDetails? = { channels[it] },
+    override val platform: ChatPlatform = ChatPlatform.SLACK,
 ) : ChatPlatformAdapter {
     val requestedUsers = mutableListOf<String>()
     val replies = mutableListOf<String>()
     val requestedProjects = mutableListOf<String>()
     val historyRequests = mutableListOf<ConversationId>()
     val lifecycleEvents = mutableListOf<String>()
+    val openedEvents = mutableListOf<ChatMessageEvent>()
+    val processingEvents = mutableListOf<ChatMessageEvent>()
+    val completedEvents = mutableListOf<ChatMessageEvent>()
     override val botUsername = "UBOT"
     private val output =
         object : TurnLifecycle, ResponseDelivery {
@@ -42,16 +48,18 @@ class StubChatAdapter(
                 lifecycleEvents += "end"
             }
 
-            override suspend fun markProcessing(message: IncomingMessage) {
-                lifecycleEvents += "processing:${message.id}"
+            override suspend fun markProcessing(event: ChatMessageEvent) {
+                processingEvents += event
+                lifecycleEvents += "processing:${event.message.id}"
             }
 
-            override suspend fun markCompleted(message: IncomingMessage) {
-                lifecycleEvents += "completed:${message.id}"
+            override suspend fun markCompleted(event: ChatMessageEvent) {
+                completedEvents += event
+                lifecycleEvents += "completed:${event.message.id}"
             }
 
-            override suspend fun markFailed(message: IncomingMessage) {
-                lifecycleEvents += "failed:${message.id}"
+            override suspend fun markFailed(event: ChatMessageEvent) {
+                lifecycleEvents += "failed:${event.message.id}"
             }
 
             override suspend fun deliver(
@@ -62,9 +70,19 @@ class StubChatAdapter(
                 return PublishedMessage("reply", 1000)
             }
         }
-    override val turn = ChatTurn(delivery = output, lifecycle = output)
+    val turn = ChatTurn(delivery = output, lifecycle = output)
 
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> {
+    override fun openTurn(event: ChatMessageEvent): ChatTurn {
+        openedEvents += event
+        return turn
+    }
+
+    override fun openTurn(destination: ChatDestination): ChatTurn = turn
+
+    override suspend fun loadHistory(
+        event: ChatMessageEvent,
+        conversationId: ConversationId,
+    ): List<ChatMessage> {
         historyRequests += conversationId
         return history
     }

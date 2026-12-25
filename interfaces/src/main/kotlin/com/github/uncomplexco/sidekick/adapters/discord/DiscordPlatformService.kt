@@ -2,14 +2,18 @@ package com.github.uncomplexco.sidekick.adapters.discord
 
 import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
-import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
+import com.github.uncomplexco.sidekick.application.chat.ChatTurn
+import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.chat.sourceScope
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
@@ -29,6 +33,8 @@ import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
 import net.dv8tion.jda.api.entities.emoji.Emoji
+import net.dv8tion.jda.api.exceptions.ErrorResponseException
+import net.dv8tion.jda.api.requests.ErrorResponse
 import net.dv8tion.jda.api.utils.FileUpload
 import net.dv8tion.jda.api.utils.data.DataArray
 import net.dv8tion.jda.api.utils.data.DataObject
@@ -40,22 +46,36 @@ internal class DiscordPlatformService(
     private val fileIngestor: ChatFileIngestor,
     private val scope: SidekickCoroutineScope,
     private val renderer: ChatUiRenderer = ChatUiRenderer(),
-) {
-    val botUsername: String
+) : DiscordBackedChatPlatformAdapter {
+    override val platform = ChatPlatform.DISCORD
+    override val botUsername: String
         get() = jda.selfUser.id
 
-    fun adapterFor(
-        event: ChatMessageEvent,
-        projectChannelDetails: ChatChannelDetails,
-        startedThreadId: String?,
-    ): DiscordChatPlatformAdapter {
-        val replyChannel = replyChannelResolver(event, startedThreadId)
+    override fun openTurn(event: ChatMessageEvent): ChatTurn =
+        openTurn(
+            when {
+                event.threadId != null -> {
+                    val threadId = requireNotNull(event.threadId)
+                    suspend { existingThread(event.channelId, threadId) }
+                }
+                event.message.type == IncomingMessageType.ASSISTANT_MESSAGE ->
+                    suspend { projectChannel(event.sourceScope(platform)) }
+                else -> starterThread(event.channelId, event.message.id)
+            }
+        )
+
+    override fun openTurn(destination: ChatDestination): ChatTurn = openTurn {
+        when (destination) {
+            is ChatDestination.Channel -> guildChannel(destination.channelId)
+            is ChatDestination.Thread -> existingThread(destination.channelId, destination.threadId)
+        }
+    }
+
+    private fun openTurn(replyChannel: suspend () -> MessageChannel): ChatTurn {
         val output =
             DiscordTurnOutput(
                 scope = scope,
-                updateReaction = { messageId, emoji, add ->
-                    updateReaction(event, messageId, emoji, add)
-                },
+                updateReaction = ::updateReaction,
                 startTyping = {
                     startDiscordTypingHeartbeat(
                         scope,
@@ -74,23 +94,23 @@ internal class DiscordPlatformService(
                 sendCard = { sendCard(it, replyChannel) },
                 send = { send(replyChannel(), it) },
             )
-        return DiscordChatPlatformAdapter(this, event, projectChannelDetails, output)
+        return ChatTurn(delivery = output, lifecycle = output)
     }
 
-    suspend fun ingestFiles(
+    override suspend fun ingestFiles(
         conversationId: ConversationId,
         files: List<IncomingChatFile>,
     ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)
 
-    suspend fun loadChannelHistory(
-        event: ChatMessageEvent,
+    override suspend fun loadChannelHistory(
+        source: ChatSourceScope,
         limit: Int,
         cursor: String?,
     ): DiscordChannelHistoryPage =
-        projectChannel(event).loadDiscordHistoryPage(event.channelId, limit, cursor)
+        projectChannel(source).loadDiscordHistoryPage(source.channelId, limit, cursor)
 
-    suspend fun loadThreadHistory(
-        projectChannelId: String,
+    override suspend fun loadThreadHistory(
+        source: ChatSourceScope,
         threadId: String,
         limit: Int,
         cursor: String?,
@@ -99,67 +119,56 @@ internal class DiscordPlatformService(
             requireNotNull(jda.getThreadChannelById(threadId)) {
                 "Discord thread $threadId is not active or visible."
             }
-        require(thread.parentChannel.id == projectChannelId) {
-            "Discord thread $threadId is not in channel $projectChannelId."
+        require(thread.parentChannel.id == source.channelId) {
+            "Discord thread $threadId is not in channel ${source.channelId}."
         }
-        val page = thread.loadDiscordHistoryPage(projectChannelId, limit, cursor)
+        val page = thread.loadDiscordHistoryPage(source.channelId, limit, cursor)
         return DiscordThreadHistoryPage(page.channelId, thread.id, page.messages, page.nextCursor)
     }
 
-    private fun replyChannelResolver(
-        event: ChatMessageEvent,
-        startedThreadId: String?,
-    ): suspend () -> MessageChannel {
-        val existingThreadId = event.threadId ?: startedThreadId
-        val destination =
-            if (event.message.type == IncomingMessageType.ASSISTANT_MESSAGE) {
-                ChatDestination.Channel(event.channelId)
-            } else {
-                ChatDestination.Thread(event.channelId, existingThreadId ?: event.message.id)
-            }
-        val threadId =
-            when (destination) {
-                is ChatDestination.Channel -> return { projectChannel(event) }
-                is ChatDestination.Thread -> destination.threadId
-            }
-        if (existingThreadId != null) return { existingThread(event.channelId, threadId) }
-
+    private fun starterThread(channelId: String, threadId: String): suspend () -> ThreadChannel {
         // Discord assigns the starter message ID to the new thread, and JDA caches it on creation.
         val mutex = Mutex()
         var hasStarterThread = jda.getThreadChannelById(threadId) != null
         return {
             mutex.withLock {
                 if (hasStarterThread) {
-                    return@withLock existingThread(destination.channelId, threadId)
+                    return@withLock existingThread(channelId, threadId)
                 }
                 val thread =
                     jda.getThreadChannelById(threadId)
-                        ?: withContext(Dispatchers.IO) {
-                            val parent = guildChannel(destination.channelId) as IThreadContainer
-                            parent
-                                .createThreadChannel(jda.selfUser.name, threadId)
-                                .complete()
-                                .also {
-                                    log.info(
-                                        "Created Discord thread {} from message {}",
-                                        it.id,
-                                        threadId,
-                                    )
-                                }
-                        }
+                        ?: tryCreateStarterThread(channelId, threadId)
                 hasStarterThread = true
-                thread
+                thread ?: existingThread(channelId, threadId)
             }
         }
     }
 
-    private suspend fun projectChannel(event: ChatMessageEvent): MessageChannel {
-        if (event.message.type != IncomingMessageType.ASSISTANT_MESSAGE) {
-            return guildChannel(event.channelId)
+    private suspend fun tryCreateStarterThread(
+        channelId: String,
+        messageId: String,
+    ): ThreadChannel? =
+        try {
+            withContext(Dispatchers.IO) {
+                (guildChannel(channelId) as IThreadContainer)
+                    .createThreadChannel(jda.selfUser.name, messageId)
+                    .complete()
+                    .also {
+                        log.info("Created Discord thread {} from message {}", it.id, messageId)
+                    }
+            }
+        } catch (error: ErrorResponseException) {
+            if (error.errorResponse != ErrorResponse.THREAD_WITH_THIS_MESSAGE_ALREADY_EXISTS) {
+                throw error
+            }
+            null
         }
-        return jda.getPrivateChannelById(event.channelId)
+
+    private suspend fun projectChannel(source: ChatSourceScope): MessageChannel {
+        val dmUserId = source.dmUserId ?: return guildChannel(source.channelId)
+        return jda.getPrivateChannelById(source.channelId)
             ?: withContext(Dispatchers.IO) {
-                jda.openPrivateChannelById(event.message.sender.username).complete().also {
+                jda.openPrivateChannelById(dmUserId).complete().also {
                     log.info("Reopened Discord DM {}", it.id)
                 }
             }
@@ -175,7 +184,7 @@ internal class DiscordPlatformService(
             ?: withContext(Dispatchers.IO) {
                 val threads = guildChannel(parentId).guild.retrieveActiveThreads().complete()
                 log.info("Looked up active Discord thread {} in channel {}", threadId, parentId)
-                checkNotNull(
+                requireNotNull(
                     threads.firstOrNull { it.id == threadId && it.parentChannel.id == parentId }
                 ) {
                     "Discord thread $threadId is not active or visible."
@@ -184,12 +193,13 @@ internal class DiscordPlatformService(
 
     private suspend fun updateReaction(
         event: ChatMessageEvent,
-        messageId: String,
         emoji: String,
         add: Boolean,
     ) {
         val channel =
-            event.threadId?.let { existingThread(event.channelId, it) } ?: projectChannel(event)
+            event.threadId?.let { existingThread(event.channelId, it) }
+                ?: projectChannel(event.sourceScope(platform))
+        val messageId = event.message.id
         withContext(Dispatchers.IO) {
             val reaction = Emoji.fromUnicode(emoji)
             val action =

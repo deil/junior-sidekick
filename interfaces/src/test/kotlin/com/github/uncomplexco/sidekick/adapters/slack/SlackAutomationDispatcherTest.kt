@@ -27,7 +27,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
-class AutomationSlackChatPlatformAdapterTest {
+class SlackAutomationDispatcherTest {
     @TempDir lateinit var dir: Path
 
     @Test
@@ -62,7 +62,6 @@ class AutomationSlackChatPlatformAdapterTest {
         val dispatcher =
             SlackAutomationDispatcher(
                 slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope)),
-                config,
                 RunAutomationUsecase(
                     coordinator,
                     fixture.sessions,

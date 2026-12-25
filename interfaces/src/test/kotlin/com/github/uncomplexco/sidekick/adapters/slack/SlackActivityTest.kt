@@ -6,10 +6,8 @@ import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -26,6 +24,7 @@ import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
@@ -249,17 +248,6 @@ class SlackActivityTest {
                 },
                 StubSkillsCatalog(),
             )
-        private val queue =
-            IncomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository())
-        private val incoming =
-            ReceiveChatMessageUsecase(
-                queue,
-                InMemoryChatSessions().chatSubscriptions,
-                projectsService(),
-                usersService(),
-            )
-        private val eventExecutor = SlackEventExecutor()
-        private val stopHandler = slackStopHandler(queue, HandledEventsDeduper(), eventExecutor)
         private val fileIngestor =
             SlackFileIngestor(
                 "unused",
@@ -279,6 +267,22 @@ class SlackActivityTest {
                 "UBOT",
                 null,
             )
+        private val queue =
+            incomingMessageQueue(
+                scope,
+                coordinator,
+                InMemoryIncomingMessagesRepository(),
+                slackPlatform,
+            )
+        private val incoming =
+            ReceiveChatMessageUsecase(
+                queue,
+                InMemoryChatSessions().chatSubscriptions,
+                projectsService(),
+                usersService(),
+            )
+        private val eventExecutor = SlackEventExecutor()
+        private val stopHandler = slackStopHandler(queue, HandledEventsDeduper(), eventExecutor)
 
         suspend fun receive(index: Int) {
             val conversation = ChatConversationId(CHANNEL, THREAD)
@@ -294,10 +298,7 @@ class SlackActivityTest {
                 ReceiveChatMessageUsecase.Command(
                     conversation,
                     message,
-                    SlackChatPlatformAdapter(
-                        slackPlatform,
-                        ChatMessageEvent(CHANNEL, THREAD, message),
-                    ),
+                    slackPlatform,
                 )
             )
         }

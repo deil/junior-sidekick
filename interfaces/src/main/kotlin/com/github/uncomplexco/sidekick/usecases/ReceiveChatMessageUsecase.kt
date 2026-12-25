@@ -1,6 +1,8 @@
 package com.github.uncomplexco.sidekick.usecases
 
+import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
@@ -32,17 +34,18 @@ class ReceiveChatMessageUsecase(
         val message = command.message
         val chat = command.chat
         val target = resolveTarget(chatId, message) ?: return Result.Ignored
-
         if (
             message.type == IncomingMessageType.EXPLICIT_MENTION &&
                 UNSUBSCRIBE_COMMAND_RE.containsMatchIn(message.text)
         ) {
-            unsubscribe(chatId, target.subscriptionChatId, message.id, chat)
+            unsubscribe(chatId, target.subscriptionChatId, command.event, chat)
             return Result.Unsubscribed
         }
 
+        val targetChannel = target.conversationId.channelId
+        val channelDetails = command.channelDetails.takeIf { chatId.channelId == targetChannel }
         val project =
-            projects.findOrDiscover(target.conversationId.channelId, chat)
+            projects.findOrDiscover(targetChannel, chat, channelDetails)
                 ?: return Result.ProjectDiscoveryFailed
         val conversationId =
             if (target.invited) {
@@ -52,7 +55,7 @@ class ReceiveChatMessageUsecase(
             }
 
         users.record(message.sender, chat)
-        val enqueued = queue.enqueue(chatId, conversationId, message, chat)
+        val enqueued = queue.enqueue(chatId, conversationId, message, project.adapter)
         return if (enqueued) Result.Enqueued(conversationId) else Result.Ignored
     }
 
@@ -108,20 +111,20 @@ class ReceiveChatMessageUsecase(
     private suspend fun unsubscribe(
         chatId: ChatConversationId,
         subscriptionChatId: ChatConversationId,
-        messageId: String,
+        event: ChatMessageEvent,
         chat: ChatPlatformAdapter,
     ) {
         chatSubscriptions.unsubscribe(subscriptionChatId)
-        log.info("{} unsubscribed via command id={}", chatId.logLabel(), messageId)
+        log.info("{} unsubscribed via command id={}", chatId.logLabel(), event.message.id)
         try {
-            chat.turn.delivery.deliverUnsubscribedAck()
+            chat.openTurn(event).delivery.deliverUnsubscribedAck()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             log.warn(
                 "{} failed to deliver unsubscribe acknowledgement id={}",
                 chatId.logLabel(),
-                messageId,
+                event.message.id,
                 error,
             )
         }
@@ -137,7 +140,11 @@ class ReceiveChatMessageUsecase(
         val conversationId: ChatConversationId,
         val message: IncomingMessage,
         val chat: ChatPlatformAdapter,
-    )
+        val channelDetails: ChatChannelDetails? = null,
+    ) {
+        val event: ChatMessageEvent
+            get() = ChatMessageEvent(conversationId.channelId, conversationId.threadId, message)
+    }
 
     sealed interface Result {
         data class Enqueued(val conversationId: ConversationId) : Result

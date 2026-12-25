@@ -247,11 +247,8 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            SlackChatPlatformAdapter(
-                    slackPlatformForOutputTests(
-                        api.client,
-                        SidekickCoroutineScope(backgroundScope),
-                    ),
+            slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
+                .openTurn(
                     ChatMessageEvent(
                         CHANNEL,
                         null,
@@ -262,9 +259,8 @@ class SlackTurnOutputStatusTest {
                             "Request",
                             IncomingMessageType.EXPLICIT_MENTION,
                         ),
-                    ),
+                    )
                 )
-                .turn
                 .lifecycle
         output.begin()
 

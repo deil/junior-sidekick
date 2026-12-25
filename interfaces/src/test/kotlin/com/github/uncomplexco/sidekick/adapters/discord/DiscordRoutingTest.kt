@@ -3,10 +3,10 @@ package com.github.uncomplexco.sidekick.adapters.discord
 import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordJdaTestGateway.Reaction
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
+import com.github.uncomplexco.sidekick.application.chat.sourceScope
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
 import java.nio.file.Files
@@ -32,8 +32,8 @@ class DiscordRoutingTest {
     private val gateway = DiscordJdaTestGateway()
     private val platform =
         DiscordPlatformService(gateway.jda, mock(ChatFileIngestor::class.java), scope)
-    private val inputs = mutableListOf<Pair<IncomingMessage, ChatPlatformAdapter>>()
-    private val ingress = DiscordIngress(platform) { _, message, chat -> inputs += message to chat }
+    private val inputs = mutableListOf<ChatMessageEvent>()
+    private val ingress = DiscordIngress(platform) { inputs += it.event }
 
     @AfterEach fun closeScope() = scope.close()
 
@@ -44,8 +44,9 @@ class DiscordRoutingTest {
 
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
 
-        assertEquals("200", inputs.single().first.id)
-        assertEquals(emptyList(), gateway.createdThreads)
+        assertEquals("200", inputs.single().message.id)
+        assertEquals(emptyList(), gateway.threadCreationAttempts)
+        assertEquals(emptyList(), gateway.starterMessageReads)
     }
 
     @Test
@@ -62,25 +63,27 @@ class DiscordRoutingTest {
         val posted = RecordingDiscordMessages()
         gateway.send(thread, posted::send)
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        val (_, chat) = inputs.single()
+        val turn = platform.openTurn(inputs.single())
 
-        chat.turn.lifecycle.begin()
-        chat.turn.lifecycle.progress()
+        turn.lifecycle.begin()
+        turn.lifecycle.progress()
         val delivery =
             try {
                 withTimeout(5_000) { creationStarted.await() }
                 // Run delivery up to its first suspension before releasing thread creation.
                 async(start = CoroutineStart.UNDISPATCHED) {
-                    chat.turn.delivery.deliver(AgentResponse("Finished"))
+                    turn.delivery.deliver(AgentResponse("Finished"))
                 }
             } finally {
                 releaseCreation.countDown()
             }
         val (typingChannel, reply) = withTimeout(5_000) { typing.await() to delivery.await() }
-        chat.turn.lifecycle.end()
+        turn.lifecycle.end()
 
         assertEquals("200", typingChannel)
         assertEquals(listOf("100" to "200"), gateway.createdThreads)
+        assertEquals(listOf("100" to "200"), gateway.threadCreationAttempts)
+        assertEquals(emptyList(), gateway.starterMessageReads)
         assertEquals(mapOf("message-1" to "Finished"), posted.messages)
         assertEquals(PublishedMessage("message-1", 1_000), reply)
     }
@@ -89,21 +92,21 @@ class DiscordRoutingTest {
     fun `a guild mention reuses an existing starter thread after eviction`() = runBlocking {
         val parent = gateway.guildChannel("100")
         val thread = gateway.thread("200")
-        gateway.registerThread(thread, parent)
+        gateway.registerStarterThread(thread, parent)
         gateway.createThread(parent, "200", thread)
         val posted = RecordingDiscordMessages()
         gateway.send(thread, posted::send)
-        val message =
-            gateway.guildMention("200", parent, startedThread = thread).toIncomingMessage()
         gateway.evictThread(thread.id)
-        ingress.receive(message)
-        val (_, chat) = inputs.single()
+        ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+        val turn = platform.openTurn(inputs.single())
 
-        val reply = chat.turn.delivery.deliver(AgentResponse("Reused"))
+        val reply = turn.delivery.deliver(AgentResponse("Reused"))
 
         assertEquals(mapOf("message-1" to "Reused"), posted.messages)
         assertEquals(PublishedMessage("message-1", 1_000), reply)
+        assertEquals(listOf("100" to "200"), gateway.threadCreationAttempts)
         assertEquals(emptyList(), gateway.createdThreads)
+        assertEquals(emptyList(), gateway.starterMessageReads)
     }
 
     @Test
@@ -111,17 +114,43 @@ class DiscordRoutingTest {
         runBlocking {
             val parent = gateway.guildChannel("100")
             val thread = gateway.thread("200")
-            gateway.registerThread(thread, parent)
+            gateway.registerStarterThread(thread, parent)
             gateway.createThread(parent, "200", thread)
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
             ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-            val (_, chat) = inputs.single()
+            val turn = platform.openTurn(inputs.single())
 
-            chat.turn.delivery.deliver(AgentResponse("Reused"))
+            turn.delivery.deliver(AgentResponse("Reused"))
 
             assertEquals(mapOf("message-1" to "Reused"), posted.messages)
+            assertEquals(emptyList(), gateway.threadCreationAttempts)
+            assertEquals(emptyList(), gateway.starterMessageReads)
+        }
+
+    @Test
+    fun `unavailable starter thread rejects delivery after a best-effort progress update`() =
+        runBlocking {
+            val parent = gateway.guildChannel("100")
+            val thread = gateway.thread("200")
+            gateway.registerStarterThread(thread, parent)
+            gateway.createThread(parent, "200", thread)
+            gateway.removeThread(thread.id)
+            ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+            val turn = platform.openTurn(inputs.single())
+            turn.lifecycle.begin()
+            turn.lifecycle.reportStatus("Still working")
+
+            val error =
+                assertFailsWith<IllegalArgumentException> {
+                    turn.delivery.deliver(AgentResponse("Could not deliver"))
+                }
+            turn.lifecycle.end()
+
+            assertEquals("Discord thread 200 is not active or visible.", error.message)
+            assertEquals(listOf("100" to "200"), gateway.threadCreationAttempts)
             assertEquals(emptyList(), gateway.createdThreads)
+            assertEquals(emptyList(), gateway.starterMessageReads)
         }
 
     @Test
@@ -136,13 +165,13 @@ class DiscordRoutingTest {
             gateway.evictThread(thread.id)
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
-            val (_, chat) = inputs.single()
+            val turn = platform.openTurn(inputs.single())
 
-            val reply = chat.turn.delivery.deliver(AgentResponse("In the same thread"))
+            val reply = turn.delivery.deliver(AgentResponse("In the same thread"))
 
             assertEquals(mapOf("message-1" to "In the same thread"), posted.messages)
             assertEquals(PublishedMessage("message-1", 1_000), reply)
-            assertEquals(emptyList(), gateway.createdThreads)
+            assertEquals(emptyList(), gateway.threadCreationAttempts)
         }
 
     @Test
@@ -153,15 +182,15 @@ class DiscordRoutingTest {
         gateway.createThread(parent, "400", gateway.thread("400"))
         ingress.receive(gateway.event("400", thread, "<@999> hello").toIncomingMessage())
         gateway.removeThread(thread.id)
-        val (_, chat) = inputs.single()
+        val turn = platform.openTurn(inputs.single())
 
         val error =
-            assertFailsWith<IllegalStateException> {
-                chat.turn.delivery.deliver(AgentResponse("Could not deliver"))
+            assertFailsWith<IllegalArgumentException> {
+                turn.delivery.deliver(AgentResponse("Could not deliver"))
             }
 
         assertEquals("Discord thread 300 is not active or visible.", error.message)
-        assertEquals(emptyList(), gateway.createdThreads)
+        assertEquals(emptyList(), gateway.threadCreationAttempts)
     }
 
     @Test
@@ -174,9 +203,9 @@ class DiscordRoutingTest {
             gateway.evictDm(source.id)
             val posted = RecordingDiscordMessages()
             gateway.send(reopened, posted::send)
-            val (_, chat) = inputs.single()
+            val turn = platform.openTurn(inputs.single())
 
-            val reply = chat.turn.delivery.deliver(AgentResponse("Hello in DM"))
+            val reply = turn.delivery.deliver(AgentResponse("Hello in DM"))
 
             assertEquals(mapOf("message-1" to "Hello in DM"), posted.messages)
             assertEquals(PublishedMessage("message-1", 1_000), reply)
@@ -195,13 +224,11 @@ class DiscordRoutingTest {
                 DiscordSentMessage("file-message", 2_000)
             }
             val report = Files.writeString(dir.resolve("local.csv"), "test data")
-            ingress.receive(
-                gateway.guildMention("200", parent, startedThread = thread).toIncomingMessage()
-            )
-            val (_, chat) = inputs.single()
+            ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+            val turn = platform.openTurn(inputs.single())
 
             val reply =
-                chat.turn.delivery.deliver(
+                turn.delivery.deliver(
                     AgentResponse(
                         "",
                         attachments = listOf(ReplyAttachment(report, "report.csv", "text/csv", 9)),
@@ -221,14 +248,23 @@ class DiscordRoutingTest {
         gateway.recordReactions(thread)
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
         ingress.receive(gateway.event("400", thread, "Another message").toIncomingMessage())
-        val (first, firstChat) = inputs[0]
-        val (second, secondChat) = inputs[1]
+        val (first, second) = inputs
+        val lifecycle = platform.openTurn(first).lifecycle
 
-        firstChat.turn.lifecycle.markProcessing(first)
-        secondChat.turn.lifecycle.markProcessing(second)
+        lifecycle.markProcessing(first)
+        lifecycle.markProcessing(second)
+        lifecycle.markCompleted(first)
+        lifecycle.markCompleted(second)
 
         assertEquals(
-            listOf(Reaction("100", "200", "👀", true), Reaction("300", "400", "👀", true)),
+            listOf(
+                Reaction("100", "200", "👀", true),
+                Reaction("300", "400", "👀", true),
+                Reaction("100", "200", "👀", false),
+                Reaction("100", "200", "✅", true),
+                Reaction("300", "400", "👀", false),
+                Reaction("300", "400", "✅", true),
+            ),
             gateway.reactions,
         )
     }
@@ -244,8 +280,8 @@ class DiscordRoutingTest {
             gateway.edit(thread, posted::edit)
             ingress.receive(gateway.event("200", thread, "<@999> first").toIncomingMessage())
             ingress.receive(gateway.event("400", thread, "<@999> second").toIncomingMessage())
-            val first = inputs[0].second.turn.lifecycle
-            val second = inputs[1].second.turn.lifecycle
+            val first = platform.openTurn(inputs[0]).lifecycle
+            val second = platform.openTurn(inputs[1]).lifecycle
             first.begin()
             first.reportStatus("First pending", "todos")
 
@@ -271,10 +307,8 @@ class DiscordRoutingTest {
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
             gateway.edit(thread, posted::edit)
-            ingress.receive(
-                gateway.guildMention("200", parent, startedThread = thread).toIncomingMessage()
-            )
-            val lifecycle = inputs.single().second.turn.lifecycle
+            ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
+            val lifecycle = platform.openTurn(inputs.single()).lifecycle
             lifecycle.begin()
 
             lifecycle.reportStatus("Pending @everyone", "todos")
@@ -294,9 +328,9 @@ class DiscordRoutingTest {
         gateway.registerThread(thread, parent)
         gateway.history(parent, gateway.historyMessage("600", "Parent history"))
         ingress.receive(gateway.event("200", thread, "<@999> hello").toIncomingMessage())
-        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
-        val page = chat.loadChannelHistory("100", 10, null)
+        val page =
+            platform.loadChannelHistory(inputs.single().sourceScope(ChatPlatform.DISCORD), 10, null)
 
         assertEquals("100", page.channelId)
         assertEquals(listOf("Parent history"), page.messages.map { it.text })
@@ -306,11 +340,15 @@ class DiscordRoutingTest {
     fun `thread history rejects an unavailable thread`() = runBlocking {
         val parent = gateway.guildChannel("100")
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
         val error =
             assertFailsWith<IllegalArgumentException> {
-                chat.loadThreadHistory("100", "300", 10, null)
+                platform.loadThreadHistory(
+                    inputs.single().sourceScope(ChatPlatform.DISCORD),
+                    "300",
+                    10,
+                    null,
+                )
             }
 
         assertEquals("Discord thread 300 is not active or visible.", error.message)
@@ -323,9 +361,14 @@ class DiscordRoutingTest {
         gateway.registerThread(thread, parent)
         gateway.history(thread, gateway.historyMessage("400", "Thread history"))
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
-        val page = chat.loadThreadHistory("100", "300", 10, null)
+        val page =
+            platform.loadThreadHistory(
+                inputs.single().sourceScope(ChatPlatform.DISCORD),
+                "300",
+                10,
+                null,
+            )
 
         assertEquals("100", page.channelId)
         assertEquals("300", page.threadId)
@@ -340,26 +383,33 @@ class DiscordRoutingTest {
         gateway.registerThread(thread, otherParent)
         gateway.history(thread, gateway.historyMessage("400", "Other channel history"))
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
         val error =
             assertFailsWith<IllegalArgumentException> {
-                chat.loadThreadHistory("100", "300", 10, null)
+                platform.loadThreadHistory(
+                    inputs.single().sourceScope(ChatPlatform.DISCORD),
+                    "300",
+                    10,
+                    null,
+                )
             }
 
         assertEquals("Discord thread 300 is not in channel 100.", error.message)
     }
 
     @Test
-    fun `channel history rejects a scope outside the per-message adapter project`() = runBlocking {
-        val parent = gateway.guildChannel("100")
-        gateway.history(parent, gateway.historyMessage("600", "Parent history"))
-        ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
+    fun `channel history reopens the starter sender DM after cache eviction`() = runBlocking {
+        val source = gateway.dm("100")
+        ingress.receive(gateway.event("200", source, "Hello").toIncomingMessage())
+        val reopened = gateway.dm("100")
+        gateway.allowReopeningDm("500", reopened)
+        gateway.evictDm("100")
+        gateway.history(reopened, gateway.historyMessage("600", "DM history"))
 
-        val error =
-            assertFailsWith<IllegalArgumentException> { chat.loadChannelHistory("101", 10, null) }
+        val page =
+            platform.loadChannelHistory(inputs.single().sourceScope(ChatPlatform.DISCORD), 10, null)
 
-        assertEquals("Discord channel 101 is outside this adapter's project.", error.message)
+        assertEquals("100", page.channelId)
+        assertEquals(listOf("DM history"), page.messages.map { it.text })
     }
 }

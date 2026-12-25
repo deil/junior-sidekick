@@ -6,10 +6,17 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRo
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 
 interface ChatPlatformAdapter {
+    val platform: ChatPlatform
     val botUsername: String
-    val turn: ChatTurn
 
-    suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage>
+    fun openTurn(event: ChatMessageEvent): ChatTurn
+
+    fun openTurn(destination: ChatDestination): ChatTurn
+
+    suspend fun loadHistory(
+        event: ChatMessageEvent,
+        conversationId: ConversationId,
+    ): List<ChatMessage> = emptyList()
 
     suspend fun loadUserDetails(chatId: String): ChatUserDetails? = null
 
@@ -55,18 +62,29 @@ interface SlackBackedChatPlatformAdapter : ChatPlatformAdapter {
 
 interface DiscordBackedChatPlatformAdapter : ChatPlatformAdapter {
     suspend fun loadChannelHistory(
-        projectChannelId: String,
+        source: ChatSourceScope,
         limit: Int,
         cursor: String?,
     ): DiscordChannelHistoryPage
 
     suspend fun loadThreadHistory(
-        projectChannelId: String,
+        source: ChatSourceScope,
         threadId: String,
         limit: Int,
         cursor: String?,
     ): DiscordThreadHistoryPage
 }
+
+data class ChatSourceScope(val channelId: String, val dmUserId: String? = null)
+
+fun ChatMessageEvent.sourceScope(platform: ChatPlatform): ChatSourceScope =
+    ChatSourceScope(
+        channelId,
+        message.sender.username.takeIf {
+            platform == ChatPlatform.DISCORD &&
+                message.type == IncomingMessageType.ASSISTANT_MESSAGE
+        },
+    )
 
 data class DiscordChannelHistoryPage(
     val channelId: String,
@@ -109,11 +127,11 @@ interface TurnLifecycle {
 
     fun end()
 
-    suspend fun markProcessing(message: IncomingMessage)
+    suspend fun markProcessing(event: ChatMessageEvent)
 
-    suspend fun markCompleted(message: IncomingMessage)
+    suspend fun markCompleted(event: ChatMessageEvent)
 
-    suspend fun markFailed(message: IncomingMessage)
+    suspend fun markFailed(event: ChatMessageEvent)
 }
 
 data class ChatTurn(
@@ -177,10 +195,4 @@ enum class IncomingMessageType {
 data class PublishedMessage(
     val messageId: String,
     val timestamp: Long,
-)
-
-data class IncomingBatch(
-    val conversationId: ChatConversationId,
-    val messages: List<IncomingMessage>,
-    val messageChats: Map<IncomingMessage, ChatPlatformAdapter> = emptyMap(),
 )

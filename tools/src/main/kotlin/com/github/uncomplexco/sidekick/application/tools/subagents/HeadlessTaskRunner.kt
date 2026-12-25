@@ -10,8 +10,8 @@ import com.github.uncomplexco.sidekick.application.agent.onWorkCreated
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -122,11 +122,11 @@ class HeadlessTaskRunner(
 
         override fun end() = Unit
 
-        override suspend fun markProcessing(message: IncomingMessage) = Unit
+        override suspend fun markProcessing(event: ChatMessageEvent) = Unit
 
-        override suspend fun markCompleted(message: IncomingMessage) = Unit
+        override suspend fun markCompleted(event: ChatMessageEvent) = Unit
 
-        override suspend fun markFailed(message: IncomingMessage) = Unit
+        override suspend fun markFailed(event: ChatMessageEvent) = Unit
 
         override suspend fun deliver(response: AgentResponse, metadata: ResponseMetadata): Nothing =
             error("Headless tasks cannot post to chat")

@@ -10,10 +10,10 @@ import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
@@ -57,37 +57,6 @@ private fun attachmentUploadFailure(
 ): String? {
     Loggers.SLACK.warn("Slack reply attachment upload failed for {}", name, error)
     return null
-}
-
-internal class SlackChatPlatformAdapter(
-    private val slack: SlackPlatformService,
-    private val event: ChatMessageEvent,
-) : SlackBackedChatPlatformAdapter {
-    override val botUsername: String = slack.botUserId
-    override val slackApiClient: SlackApiClient = slack.lookups
-    private val output =
-        SlackTurnOutput(
-            slack,
-            ChatDestination.Thread(
-                event.channelId,
-                event.threadId ?: event.message.id,
-            ),
-        )
-    override val turn = ChatTurn(delivery = output, lifecycle = output)
-
-    override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        slack.loadHistory(event, conversationId)
-
-    override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
-        slack.loadUserDetails(chatId)
-
-    override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
-        slack.loadChannelDetails(channelId)
-
-    override suspend fun ingestFiles(
-        conversationId: ConversationId,
-        files: List<IncomingChatFile>,
-    ): List<IncomingChatFile> = slack.ingestFiles(conversationId, files)
 }
 
 internal class SlackTurnOutput(
@@ -164,18 +133,17 @@ internal class SlackTurnOutput(
         setStatus("active")
     }
 
-    override suspend fun markProcessing(message: IncomingMessage) {
-        updateReaction(message, PROCESSING_REACTION, add = true)
-        progress()
+    override suspend fun markProcessing(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = true)
     }
 
-    override suspend fun markCompleted(message: IncomingMessage) {
-        updateReaction(message, PROCESSING_REACTION, add = false)
-        updateReaction(message, COMPLETED_REACTION, add = true)
+    override suspend fun markCompleted(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = false)
+        updateReaction(event, COMPLETED_REACTION, add = true)
     }
 
-    override suspend fun markFailed(message: IncomingMessage) {
-        updateReaction(message, PROCESSING_REACTION, add = false)
+    override suspend fun markFailed(event: ChatMessageEvent) {
+        updateReaction(event, PROCESSING_REACTION, add = false)
     }
 
     override suspend fun deliver(
@@ -187,8 +155,8 @@ internal class SlackTurnOutput(
         slack.setStatus(channelId, threadTs ?: return, status)
     }
 
-    private fun updateReaction(message: IncomingMessage, reaction: String, add: Boolean) {
-        slack.updateReaction(channelId, message.id, reaction, add)
+    private fun updateReaction(event: ChatMessageEvent, reaction: String, add: Boolean) {
+        slack.updateReaction(event.channelId, event.message.id, reaction, add)
     }
 
     private companion object {
@@ -204,18 +172,29 @@ internal class SlackPlatformService(
     val botUserId: String,
     private val botId: String?,
     private val renderer: ChatUiRenderer = ChatUiRenderer(),
-) {
+) : SlackBackedChatPlatformAdapter {
+    override val platform = ChatPlatform.SLACK
+    override val botUsername: String = botUserId
     val lookups = slackLookups.forClient { client }
+    override val slackApiClient: SlackApiClient = lookups
+
+    override fun openTurn(event: ChatMessageEvent): ChatTurn =
+        openTurn(ChatDestination.Thread(event.channelId, event.threadId ?: event.message.id))
+
+    override fun openTurn(destination: ChatDestination): ChatTurn {
+        val output = SlackTurnOutput(this, destination)
+        return ChatTurn(delivery = output, lifecycle = output)
+    }
 
     suspend fun messageAuthor(userId: String): MessageAuthor = toMessageAuthor(userId, lookups)
 
-    suspend fun loadUserDetails(userId: String): ChatUserDetails? =
-        loadSlackUserDetails(lookups, userId)
+    override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
+        loadSlackUserDetails(lookups, chatId)
 
-    suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
+    override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
         loadSlackChannelDetails(lookups, channelId)
 
-    suspend fun loadHistory(
+    override suspend fun loadHistory(
         event: ChatMessageEvent,
         conversationId: ConversationId,
     ): List<ChatMessage> {
@@ -278,7 +257,7 @@ internal class SlackPlatformService(
         return messages
     }
 
-    suspend fun ingestFiles(
+    override suspend fun ingestFiles(
         conversationId: ConversationId,
         files: List<IncomingChatFile>,
     ): List<IncomingChatFile> = fileIngestor.ingest(conversationId, files)

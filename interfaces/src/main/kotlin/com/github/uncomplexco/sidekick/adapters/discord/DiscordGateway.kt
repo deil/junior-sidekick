@@ -10,9 +10,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
@@ -50,7 +48,6 @@ internal data class DiscordIncomingMessage(
     val isWebhook: Boolean = false,
     val channelName: String? = null,
     val guildId: String? = null,
-    val startedThreadId: String? = null,
 )
 
 internal enum class DiscordMessageKind {
@@ -103,13 +100,12 @@ internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
         isWebhook = message.isWebhookMessage,
         channelName = projectChannel.name.takeIf { it.isNotBlank() },
         guildId = if (isFromGuild) guild.id else null,
-        startedThreadId = if (isFromGuild && thread == null) message.startedThread?.id else null,
     )
 }
 
 internal class DiscordIngress(
     private val platform: DiscordPlatformService,
-    private val receive: suspend (ChatConversationId, IncomingMessage, ChatPlatformAdapter) -> Unit,
+    private val receive: suspend (ReceiveChatMessageUsecase.Command) -> Unit,
 ) {
     private val handledMessageIds = LinkedHashSet<String>()
 
@@ -120,42 +116,37 @@ internal class DiscordIngress(
         if (text.isEmpty() && message.files.isEmpty()) return
 
         val isDirect = message.kind == DiscordMessageKind.DIRECT_MESSAGE
-        val event =
-            ChatMessageEvent(
+        val conversationId =
+            ChatConversationId(
                 channelId = message.channelId,
                 threadId = message.threadId,
-                message =
-                    IncomingMessage(
-                        id = message.id,
-                        createdAtMs = message.createdAtMs,
-                        sender = MessageAuthor(message.authorId, message.authorName),
-                        text = text,
-                        files = message.files,
-                        type =
-                            when (message.kind) {
-                                DiscordMessageKind.DIRECT_MESSAGE ->
-                                    IncomingMessageType.ASSISTANT_MESSAGE
-                                DiscordMessageKind.GUILD_MENTION ->
-                                    IncomingMessageType.EXPLICIT_MENTION
-                                DiscordMessageKind.GUILD_THREAD_MESSAGE ->
-                                    IncomingMessageType.PASSIVE_MESSAGE
-                                DiscordMessageKind.IGNORED_GUILD_MESSAGE ->
-                                    error("Ignored guild messages must not reach mapping")
-                            },
-                    ),
-            )
-        receive(
-            ChatConversationId(
-                channelId = event.channelId,
-                threadId = event.threadId,
                 platform = ChatPlatform.DISCORD,
                 kind =
                     if (isDirect) ChatConversationKind.DIRECT_MESSAGE
                     else ChatConversationKind.CHANNEL,
-            ),
-            event.message,
-            platform.adapterFor(
-                event,
+            )
+        val incoming =
+            IncomingMessage(
+                id = message.id,
+                createdAtMs = message.createdAtMs,
+                sender = MessageAuthor(message.authorId, message.authorName),
+                text = text,
+                files = message.files,
+                type =
+                    when (message.kind) {
+                        DiscordMessageKind.DIRECT_MESSAGE -> IncomingMessageType.ASSISTANT_MESSAGE
+                        DiscordMessageKind.GUILD_MENTION -> IncomingMessageType.EXPLICIT_MENTION
+                        DiscordMessageKind.GUILD_THREAD_MESSAGE ->
+                            IncomingMessageType.PASSIVE_MESSAGE
+                        DiscordMessageKind.IGNORED_GUILD_MESSAGE ->
+                            error("Ignored guild messages must not reach mapping")
+                    },
+            )
+        receive(
+            ReceiveChatMessageUsecase.Command(
+                conversationId,
+                incoming,
+                platform,
                 ChatChannelDetails(
                     visibility =
                         if (isDirect) ChannelVisibility.DIRECT_MESSAGE
@@ -164,8 +155,7 @@ internal class DiscordIngress(
                     workspaceId = message.guildId,
                     name = message.channelName,
                 ),
-                message.startedThreadId,
-            ),
+            )
         )
     }
 
@@ -214,35 +204,43 @@ class DiscordConfiguration {
     @Bean(destroyMethod = "shutdownNow")
     fun discordGateway(
         @Value("\${adapters.discord.bot.token}") token: String,
-        agentConfig: AgentConfig,
         selectedChatPlatform: ChatPlatform,
-        incoming: ReceiveChatMessageUsecase,
+    ): JDA {
+        check(selectedChatPlatform == ChatPlatform.DISCORD)
+        return JDABuilder.createLight(
+                token,
+                GatewayIntent.DIRECT_MESSAGES,
+                GatewayIntent.GUILD_MESSAGES,
+                GatewayIntent.MESSAGE_CONTENT,
+            )
+            .build()
+            .awaitReady()
+    }
+
+    @Bean
+    internal fun discordPlatform(
+        discordGateway: JDA,
         scope: SidekickCoroutineScope,
         virtualPathsFactory: VirtualPathsFactory,
         imageSummarizer: ImageSummarizer,
         renderer: ChatUiRenderer,
-    ): JDA {
-        check(selectedChatPlatform == ChatPlatform.DISCORD)
-        val jda =
-            JDABuilder.createLight(
-                    token,
-                    GatewayIntent.DIRECT_MESSAGES,
-                    GatewayIntent.GUILD_MESSAGES,
-                    GatewayIntent.MESSAGE_CONTENT,
-                )
-                .build()
-                .awaitReady()
-        val platform =
-            DiscordPlatformService(
-                jda,
-                ChatFileIngestor(virtualPathsFactory, imageSummarizer),
-                scope,
-                renderer,
-            )
-        val ingress =
-            DiscordIngress(platform) { conversationId, message, chat ->
-                incoming.execute(ReceiveChatMessageUsecase.Command(conversationId, message, chat))
-            }
+    ) =
+        DiscordPlatformService(
+            discordGateway,
+            ChatFileIngestor(virtualPathsFactory, imageSummarizer),
+            scope,
+            renderer,
+        )
+
+    @Bean
+    internal fun discordIngress(
+        discordGateway: JDA,
+        platform: DiscordPlatformService,
+        agentConfig: AgentConfig,
+        incoming: ReceiveChatMessageUsecase,
+        scope: SidekickCoroutineScope,
+    ): DiscordIngress {
+        val ingress = DiscordIngress(platform) { incoming.execute(it) }
         val listener =
             object : ListenerAdapter() {
                 override fun onMessageReceived(event: MessageReceivedEvent) {
@@ -257,8 +255,8 @@ class DiscordConfiguration {
                 }
             }
         agentConfig.botUsername = platform.botUsername
-        jda.addEventListener(listener)
-        return jda
+        discordGateway.addEventListener(listener)
+        return ingress
     }
 
     private companion object {
