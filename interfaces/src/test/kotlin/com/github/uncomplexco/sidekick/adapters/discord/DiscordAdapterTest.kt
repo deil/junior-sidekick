@@ -66,14 +66,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.dv8tion.jda.api.JDA
-import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.SelfUser
 import net.dv8tion.jda.api.entities.User
 import net.dv8tion.jda.api.entities.channel.ChannelType
-import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
-import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
-import net.dv8tion.jda.api.entities.channel.unions.GuildMessageChannelUnion
 import net.dv8tion.jda.api.entities.channel.unions.MessageChannelUnion
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import org.junit.jupiter.api.AfterEach
@@ -81,12 +77,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
-import org.mockito.Mockito.withSettings
 
 class DiscordAdapterTest {
     @TempDir lateinit var dir: Path
     private val runtimeScope = SidekickCoroutineScope()
-    private val gateway = DiscordJdaTestGateway()
+    private val gateway = DiscordJdaTestGateway(guildId = "456789012345678901")
     private val platform by lazy { DiscordPlatformService(gateway.jda, fileIngestor, runtimeScope) }
 
     @AfterEach fun closeScope() = runtimeScope.close()
@@ -107,7 +102,7 @@ class DiscordAdapterTest {
             // Arrange
             val api = RecordingDiscordMessages()
             val dm = gateway.dm("123456789012345678")
-            val incoming = message(sourceChannel = dm)
+            val incoming = jdaEvent(dm as MessageChannelUnion, "Hello").toIncomingMessage()
             gateway.send(dm, api::send)
             gateway.edit(dm, api::edit)
             val ingress =
@@ -228,21 +223,9 @@ class DiscordAdapterTest {
     @Test
     fun `guild thread event supplies parent project details and keeps the thread route`() =
         runBlocking {
-            val parent = mock(GuildMessageChannelUnion::class.java)
-            `when`(parent.id).thenReturn("123456789012345678")
-            `when`(parent.name).thenReturn("support")
-            val guild = mock(Guild::class.java)
-            `when`(guild.id).thenReturn("456789012345678901")
-            val channel =
-                mock(
-                    MessageChannelUnion::class.java,
-                    withSettings().extraInterfaces(ThreadChannel::class.java),
-                )
-            val thread = channel as ThreadChannel
-            `when`(thread.id).thenReturn("567890123456789012")
-            `when`(thread.type).thenReturn(ChannelType.GUILD_PUBLIC_THREAD)
-            `when`(thread.parentMessageChannel).thenReturn(parent)
-            `when`(thread.guild).thenReturn(guild)
+            val parent = gateway.guildChannel("123456789012345678", "support")
+            val thread = gateway.thread("567890123456789012")
+            gateway.registerThread(thread, parent)
             val received = mutableListOf<Pair<ChatConversationId, ChatChannelDetails?>>()
             val ingress =
                 DiscordIngress(platform) { conversation, _, chat ->
@@ -250,7 +233,9 @@ class DiscordAdapterTest {
                     assertNull(chat.loadChannelDetails("567890123456789012"))
                 }
 
-            ingress.receive(jdaEvent(channel, "hello <@999>").toIncomingMessage())
+            ingress.receive(
+                jdaEvent(thread as MessageChannelUnion, "hello <@999>").toIncomingMessage()
+            )
 
             assertEquals(
                 ChatConversationId(
@@ -729,14 +714,9 @@ class DiscordAdapterTest {
                     )
                 }
 
-            val parent = gateway.guildChannel("123456789012345678")
+            val parent = gateway.guildChannel("123456789012345678", "support")
             val mentioned =
-                message(
-                        kind = DiscordMessageKind.GUILD_MENTION,
-                        text = "hello <@999>",
-                        sourceChannel = parent,
-                    )
-                    .copy(guildId = "456789012345678901", channelName = "support")
+                jdaEvent(parent as MessageChannelUnion, "hello <@999>").toIncomingMessage()
             val replyThread = gateway.thread(mentioned.id)
             gateway.createThread(parent, mentioned.id, replyThread)
             gateway.recordReactions(parent)
@@ -837,16 +817,10 @@ class DiscordAdapterTest {
                         ReceiveChatMessageUsecase.Command(conversationId, message, chat)
                     )
                 }
-            val parent = mock(GuildMessageChannelUnion::class.java)
-            `when`(parent.id).thenReturn("123456789012345678")
-            `when`(parent.name).thenReturn("support")
+            val parent = gateway.guildChannel("123456789012345678", "support")
             val thread = gateway.thread("thread-1")
             val channel = thread as MessageChannelUnion
-            `when`(thread.type).thenReturn(ChannelType.GUILD_PUBLIC_THREAD)
-            `when`(thread.parentMessageChannel).thenReturn(parent)
-            val guild = mock(Guild::class.java)
-            `when`(guild.id).thenReturn("456789012345678901")
-            `when`(thread.guild).thenReturn(guild)
+            gateway.registerThread(thread, parent)
             val source = SubscriptionSource("discord:Thread", "thread-1")
             gateway.recordReactions(thread)
             gateway.typing(thread)
@@ -1009,19 +983,11 @@ class DiscordAdapterTest {
         threadId: String? = null,
         isBot: Boolean = false,
         isWebhook: Boolean = false,
-        sourceChannel: MessageChannel = gateway.dm("123456789012345678"),
     ) =
         DiscordIncomingMessage(
             id = id,
-            route =
-                DiscordMessageRoute(
-                    sourceChannel = sourceChannel,
-                    projectChannel = sourceChannel,
-                    threadId = threadId,
-                    starterMessageId =
-                        id.takeIf { kind == DiscordMessageKind.GUILD_MENTION && threadId == null },
-                    startedThread = null,
-                ),
+            channelId = "123456789012345678",
+            threadId = threadId,
             createdAtMs = 1_789_000_000,
             authorId = "345678901234567890",
             authorName = "User",

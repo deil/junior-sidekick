@@ -10,6 +10,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
@@ -37,7 +38,8 @@ import org.springframework.context.annotation.Configuration
 
 internal data class DiscordIncomingMessage(
     val id: String,
-    val route: DiscordMessageRoute,
+    val channelId: String,
+    val threadId: String?,
     val createdAtMs: Long,
     val authorId: String,
     val authorName: String,
@@ -48,6 +50,7 @@ internal data class DiscordIncomingMessage(
     val isWebhook: Boolean = false,
     val channelName: String? = null,
     val guildId: String? = null,
+    val startedThreadId: String? = null,
 )
 
 internal enum class DiscordMessageKind {
@@ -86,17 +89,10 @@ internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
     val sourceChannel = channel
     val thread = sourceChannel as? ThreadChannel
     val projectChannel = thread?.parentMessageChannel ?: sourceChannel
-    val needsStarterThread = isFromGuild && thread == null
     return DiscordIncomingMessage(
         id = message.id,
-        route =
-            DiscordMessageRoute(
-                sourceChannel = sourceChannel,
-                projectChannel = projectChannel,
-                threadId = thread?.id,
-                starterMessageId = message.id.takeIf { needsStarterThread },
-                startedThread = if (needsStarterThread) message.startedThread else null,
-            ),
+        channelId = projectChannel.id,
+        threadId = thread?.id,
         createdAtMs = message.timeCreated.toInstant().toEpochMilli(),
         authorId = author.id,
         authorName = author.globalName ?: author.name,
@@ -107,6 +103,7 @@ internal fun MessageReceivedEvent.toIncomingMessage(): DiscordIncomingMessage {
         isWebhook = message.isWebhookMessage,
         channelName = projectChannel.name.takeIf { it.isNotBlank() },
         guildId = if (isFromGuild) guild.id else null,
+        startedThreadId = if (isFromGuild && thread == null) message.startedThread?.id else null,
     )
 }
 
@@ -123,39 +120,42 @@ internal class DiscordIngress(
         if (text.isEmpty() && message.files.isEmpty()) return
 
         val isDirect = message.kind == DiscordMessageKind.DIRECT_MESSAGE
-        val route = message.route
+        val event =
+            ChatMessageEvent(
+                channelId = message.channelId,
+                threadId = message.threadId,
+                message =
+                    IncomingMessage(
+                        id = message.id,
+                        createdAtMs = message.createdAtMs,
+                        sender = MessageAuthor(message.authorId, message.authorName),
+                        text = text,
+                        files = message.files,
+                        type =
+                            when (message.kind) {
+                                DiscordMessageKind.DIRECT_MESSAGE ->
+                                    IncomingMessageType.ASSISTANT_MESSAGE
+                                DiscordMessageKind.GUILD_MENTION ->
+                                    IncomingMessageType.EXPLICIT_MENTION
+                                DiscordMessageKind.GUILD_THREAD_MESSAGE ->
+                                    IncomingMessageType.PASSIVE_MESSAGE
+                                DiscordMessageKind.IGNORED_GUILD_MESSAGE ->
+                                    error("Ignored guild messages must not reach mapping")
+                            },
+                    ),
+            )
         receive(
             ChatConversationId(
-                channelId = route.projectChannel.id,
-                threadId = route.threadId,
+                channelId = event.channelId,
+                threadId = event.threadId,
                 platform = ChatPlatform.DISCORD,
                 kind =
-                    when (message.kind) {
-                        DiscordMessageKind.DIRECT_MESSAGE -> ChatConversationKind.DIRECT_MESSAGE
-                        DiscordMessageKind.GUILD_MENTION -> ChatConversationKind.CHANNEL
-                        DiscordMessageKind.GUILD_THREAD_MESSAGE -> ChatConversationKind.CHANNEL
-                        DiscordMessageKind.IGNORED_GUILD_MESSAGE ->
-                            error("Ignored guild messages must not reach mapping")
-                    },
+                    if (isDirect) ChatConversationKind.DIRECT_MESSAGE
+                    else ChatConversationKind.CHANNEL,
             ),
-            IncomingMessage(
-                id = message.id,
-                createdAtMs = message.createdAtMs,
-                sender = MessageAuthor(message.authorId, message.authorName),
-                text = text,
-                files = message.files,
-                type =
-                    when (message.kind) {
-                        DiscordMessageKind.DIRECT_MESSAGE -> IncomingMessageType.ASSISTANT_MESSAGE
-                        DiscordMessageKind.GUILD_MENTION -> IncomingMessageType.EXPLICIT_MENTION
-                        DiscordMessageKind.GUILD_THREAD_MESSAGE ->
-                            IncomingMessageType.PASSIVE_MESSAGE
-                        DiscordMessageKind.IGNORED_GUILD_MESSAGE ->
-                            error("Ignored guild messages must not reach mapping")
-                    },
-            ),
+            event.message,
             platform.adapterFor(
-                route,
+                event,
                 ChatChannelDetails(
                     visibility =
                         if (isDirect) ChannelVisibility.DIRECT_MESSAGE
@@ -164,6 +164,7 @@ internal class DiscordIngress(
                     workspaceId = message.guildId,
                     name = message.channelName,
                 ),
+                message.startedThreadId,
             ),
         )
     }

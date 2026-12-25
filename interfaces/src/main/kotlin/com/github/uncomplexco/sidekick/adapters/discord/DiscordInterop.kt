@@ -5,6 +5,7 @@ import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
@@ -39,7 +40,7 @@ internal data class DiscordSentMessage(
 
 internal class DiscordChatPlatformAdapter(
     private val platform: DiscordPlatformService,
-    private val route: DiscordMessageRoute,
+    private val event: ChatMessageEvent,
     private val projectChannelDetails: ChatChannelDetails,
     output: DiscordTurnOutput,
 ) : DiscordBackedChatPlatformAdapter {
@@ -55,7 +56,7 @@ internal class DiscordChatPlatformAdapter(
 
     override suspend fun loadChannelDetails(channelId: String): ChatChannelDetails? =
         projectChannelDetails.takeIf {
-            channelId == route.projectChannel.id
+            channelId == event.channelId
         }
 
     override suspend fun loadChannelHistory(
@@ -64,7 +65,7 @@ internal class DiscordChatPlatformAdapter(
         cursor: String?,
     ): DiscordChannelHistoryPage {
         requireProjectChannel(projectChannelId)
-        return platform.loadChannelHistory(route.projectChannel, limit, cursor)
+        return platform.loadChannelHistory(event, limit, cursor)
     }
 
     override suspend fun loadThreadHistory(
@@ -78,7 +79,7 @@ internal class DiscordChatPlatformAdapter(
     }
 
     private fun requireProjectChannel(projectChannelId: String) {
-        require(projectChannelId == route.projectChannel.id) {
+        require(projectChannelId == event.channelId) {
             "Discord channel $projectChannelId is outside this adapter's project."
         }
     }

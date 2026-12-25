@@ -4,6 +4,13 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ChatMessageEvent(
+    val channelId: String,
+    val threadId: String?,
+    val message: IncomingMessage,
+)
+
+@Serializable
 data class IncomingChatFile(
     val id: String,
     val name: String,

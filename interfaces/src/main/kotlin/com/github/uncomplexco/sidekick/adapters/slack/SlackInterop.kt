@@ -7,9 +7,9 @@ import com.github.uncomplexco.sidekick.adapters.statusLine
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
-import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
@@ -23,6 +23,7 @@ import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
@@ -58,34 +59,24 @@ private fun attachmentUploadFailure(
     return null
 }
 
-internal data class SlackMessageRoute(
-    val conversation: ChatConversationId,
-    val messageTs: String,
-    val botUserId: String,
-    val botId: String?,
-)
-
-internal fun EventContext.messageRoute(conversation: ChatConversationId, messageTs: String) =
-    SlackMessageRoute(conversation, messageTs, botUserId, botId ?: authTestResponse?.botId)
-
 internal class SlackChatPlatformAdapter(
     private val slack: SlackPlatformService,
-    private val route: SlackMessageRoute,
+    private val event: ChatMessageEvent,
 ) : SlackBackedChatPlatformAdapter {
-    override val botUsername: String = route.botUserId
+    override val botUsername: String = slack.botUserId
     override val slackApiClient: SlackApiClient = slack.lookups
     private val output =
         SlackTurnOutput(
             slack,
             ChatDestination.Thread(
-                route.conversation.channelId,
-                route.conversation.threadId ?: route.messageTs,
+                event.channelId,
+                event.threadId ?: event.message.id,
             ),
         )
     override val turn = ChatTurn(delivery = output, lifecycle = output)
 
     override suspend fun loadHistory(conversationId: ConversationId): List<ChatMessage> =
-        slack.loadHistory(route, conversationId)
+        slack.loadHistory(event, conversationId)
 
     override suspend fun loadUserDetails(chatId: String): ChatUserDetails? =
         slack.loadUserDetails(chatId)
@@ -210,6 +201,8 @@ internal class SlackPlatformService(
     slackLookups: SlackApiClientImpl,
     private val fileIngestor: SlackFileIngestor,
     val scope: SidekickCoroutineScope,
+    val botUserId: String,
+    private val botId: String?,
     private val renderer: ChatUiRenderer = ChatUiRenderer(),
 ) {
     val lookups = slackLookups.forClient { client }
@@ -223,9 +216,67 @@ internal class SlackPlatformService(
         loadSlackChannelDetails(lookups, channelId)
 
     suspend fun loadHistory(
-        route: SlackMessageRoute,
+        event: ChatMessageEvent,
         conversationId: ConversationId,
-    ): List<ChatMessage> = loadThreadHistory(client, route, conversationId, fileIngestor, lookups)
+    ): List<ChatMessage> {
+        val threadTs = event.threadId ?: return emptyList()
+        val response = client.conversationsReplies { req ->
+            req.channel(event.channelId)
+            req.ts(threadTs)
+        }
+
+        if (!response.isOk) {
+            Loggers.SLACK.warn(
+                "Slack thread history load rejected for {} in {}",
+                threadTs,
+                event.channelId,
+            )
+            return emptyList()
+        }
+
+        val messages =
+            response.messages.orEmpty().mapNotNull {
+                val text = it.text.trim()
+                if (it.ts == event.message.id) return@mapNotNull null
+
+                val files =
+                    fileIngestor.ingest(
+                        conversationId,
+                        incomingChatFiles(it.files, it.attachments),
+                        summarizeImages = false,
+                    )
+                if (text.isBlank() && files.isEmpty()) return@mapNotNull null
+
+                val botMessage = it.user == botUserId || (it.botId != null && it.botId == botId)
+                val author =
+                    when {
+                        botMessage -> null
+                        it.botId != null ->
+                            MessageAuthor(
+                                username = it.user ?: it.botId,
+                                fullName = it.botProfile?.name ?: it.username ?: it.botId,
+                            )
+                        else -> messageAuthor(it.user)
+                    }
+
+                ChatMessage(
+                    id = it.ts,
+                    role =
+                        if (botMessage) SessionMessageRole.ASSISTANT else SessionMessageRole.USER,
+                    author = author,
+                    text = text,
+                    timestamp = slackTsToMillis(it.ts),
+                    files = files,
+                )
+            }
+        Loggers.SLACK.info(
+            "Loaded {} Slack history messages for thread {} in {}",
+            messages.size,
+            threadTs,
+            event.channelId,
+        )
+        return messages
+    }
 
     suspend fun ingestFiles(
         conversationId: ConversationId,

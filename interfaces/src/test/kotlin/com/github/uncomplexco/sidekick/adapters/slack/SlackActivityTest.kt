@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
@@ -270,23 +271,32 @@ class SlackActivityTest {
             )
 
         private val slackPlatform =
-            SlackPlatformService(slack.client, SlackApiClientImpl(), fileIngestor, scope)
+            SlackPlatformService(
+                slack.client,
+                SlackApiClientImpl(),
+                fileIngestor,
+                scope,
+                "UBOT",
+                null,
+            )
 
         suspend fun receive(index: Int) {
             val conversation = ChatConversationId(CHANNEL, THREAD)
+            val message =
+                IncomingMessage(
+                    "m$index",
+                    index.toLong(),
+                    MessageAuthor("user", "User"),
+                    "request $index",
+                    IncomingMessageType.ASSISTANT_MESSAGE,
+                )
             incoming.execute(
                 ReceiveChatMessageUsecase.Command(
                     conversation,
-                    IncomingMessage(
-                        "m$index",
-                        index.toLong(),
-                        MessageAuthor("user", "User"),
-                        "request $index",
-                        IncomingMessageType.ASSISTANT_MESSAGE,
-                    ),
+                    message,
                     SlackChatPlatformAdapter(
                         slackPlatform,
-                        SlackMessageRoute(conversation, "m$index", "UBOT", null),
+                        ChatMessageEvent(CHANNEL, THREAD, message),
                     ),
                 )
             )

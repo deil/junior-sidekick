@@ -1,8 +1,11 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import java.io.IOException
@@ -249,7 +252,17 @@ class SlackTurnOutputStatusTest {
                         api.client,
                         SidekickCoroutineScope(backgroundScope),
                     ),
-                    SlackMessageRoute(ChatConversationId(CHANNEL), THREAD, "USIDEKICK", null),
+                    ChatMessageEvent(
+                        CHANNEL,
+                        null,
+                        IncomingMessage(
+                            THREAD,
+                            1_700_000_000_000L,
+                            MessageAuthor("U123", "User"),
+                            "Request",
+                            IncomingMessageType.EXPLICIT_MENTION,
+                        ),
+                    ),
                 )
                 .turn
                 .lifecycle

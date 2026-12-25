@@ -21,8 +21,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.dv8tion.jda.api.entities.Message
-import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
-import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -88,15 +86,17 @@ class DiscordRoutingTest {
     }
 
     @Test
-    fun `a guild mention reuses its existing starter thread for reply`() = runBlocking {
+    fun `a guild mention reuses an existing starter thread after eviction`() = runBlocking {
         val parent = gateway.guildChannel("100")
         val thread = gateway.thread("200")
+        gateway.registerThread(thread, parent)
         gateway.createThread(parent, "200", thread)
         val posted = RecordingDiscordMessages()
         gateway.send(thread, posted::send)
-        ingress.receive(
+        val message =
             gateway.guildMention("200", parent, startedThread = thread).toIncomingMessage()
-        )
+        gateway.evictThread(thread.id)
+        ingress.receive(message)
         val (_, chat) = inputs.single()
 
         val reply = chat.turn.delivery.deliver(AgentResponse("Reused"))
@@ -125,18 +125,61 @@ class DiscordRoutingTest {
         }
 
     @Test
-    fun `a reply in an uncached thread uses the event channel without creating a thread`() =
+    fun `a reply in an evicted thread finds the active thread without creating a thread`() =
         runBlocking {
             val parent = gateway.guildChannel("100")
+            val source = gateway.thread("300")
+            gateway.registerThread(source, parent)
+            ingress.receive(gateway.event("400", source, "<@999> hello").toIncomingMessage())
             val thread = gateway.thread("300")
+            gateway.registerThread(thread, parent)
+            gateway.evictThread(thread.id)
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
-            ingress.receive(mention("400", parent, source = thread))
             val (_, chat) = inputs.single()
 
-            chat.turn.delivery.deliver(AgentResponse("In the same thread"))
+            val reply = chat.turn.delivery.deliver(AgentResponse("In the same thread"))
 
             assertEquals(mapOf("message-1" to "In the same thread"), posted.messages)
+            assertEquals(PublishedMessage("message-1", 1_000), reply)
+            assertEquals(emptyList(), gateway.createdThreads)
+        }
+
+    @Test
+    fun `a reply in an unavailable thread cannot create a starter thread`() = runBlocking {
+        val parent = gateway.guildChannel("100")
+        val thread = gateway.thread("300")
+        gateway.registerThread(thread, parent)
+        gateway.createThread(parent, "400", gateway.thread("400"))
+        ingress.receive(gateway.event("400", thread, "<@999> hello").toIncomingMessage())
+        gateway.removeThread(thread.id)
+        val (_, chat) = inputs.single()
+
+        val error =
+            assertFailsWith<IllegalStateException> {
+                chat.turn.delivery.deliver(AgentResponse("Could not deliver"))
+            }
+
+        assertEquals("Discord thread 300 is not active or visible.", error.message)
+        assertEquals(emptyList(), gateway.createdThreads)
+    }
+
+    @Test
+    fun `a reply to an evicted DM reopens the sender DM and posts without a thread`() =
+        runBlocking {
+            val source = gateway.dm("100")
+            ingress.receive(gateway.event("200", source, "Hello").toIncomingMessage())
+            val reopened = gateway.dm("100")
+            gateway.allowReopeningDm("500", reopened)
+            gateway.evictDm(source.id)
+            val posted = RecordingDiscordMessages()
+            gateway.send(reopened, posted::send)
+            val (_, chat) = inputs.single()
+
+            val reply = chat.turn.delivery.deliver(AgentResponse("Hello in DM"))
+
+            assertEquals(mapOf("message-1" to "Hello in DM"), posted.messages)
+            assertEquals(PublishedMessage("message-1", 1_000), reply)
             assertEquals(emptyList(), gateway.createdThreads)
         }
 
@@ -145,6 +188,7 @@ class DiscordRoutingTest {
         runBlocking {
             val parent = gateway.guildChannel("100")
             val thread = gateway.thread("200")
+            gateway.registerThread(thread, parent)
             val uploads = mutableListOf<String>()
             gateway.upload(thread) {
                 uploads += it.name
@@ -172,10 +216,11 @@ class DiscordRoutingTest {
     fun `processing reactions use the original channel of each input`() = runBlocking {
         val parent = gateway.guildChannel("100")
         val thread = gateway.thread("300")
+        gateway.registerThread(thread, parent)
         gateway.recordReactions(parent)
         gateway.recordReactions(thread)
         ingress.receive(gateway.guildMention("200", parent).toIncomingMessage())
-        ingress.receive(mention("400", parent, source = thread))
+        ingress.receive(gateway.event("400", thread, "Another message").toIncomingMessage())
         val (first, firstChat) = inputs[0]
         val (second, secondChat) = inputs[1]
 
@@ -193,11 +238,12 @@ class DiscordRoutingTest {
         runBlocking {
             val parent = gateway.guildChannel("100")
             val thread = gateway.thread("300")
+            gateway.registerThread(thread, parent)
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
             gateway.edit(thread, posted::edit)
-            ingress.receive(mention("200", parent, source = thread))
-            ingress.receive(mention("400", parent, source = thread))
+            ingress.receive(gateway.event("200", thread, "<@999> first").toIncomingMessage())
+            ingress.receive(gateway.event("400", thread, "<@999> second").toIncomingMessage())
             val first = inputs[0].second.turn.lifecycle
             val second = inputs[1].second.turn.lifecycle
             first.begin()
@@ -221,6 +267,7 @@ class DiscordRoutingTest {
         runBlocking {
             val parent = gateway.guildChannel("100")
             val thread = gateway.thread("200")
+            gateway.registerThread(thread, parent)
             val posted = RecordingDiscordMessages()
             gateway.send(thread, posted::send)
             gateway.edit(thread, posted::edit)
@@ -243,8 +290,10 @@ class DiscordRoutingTest {
     @Test
     fun `channel history from a thread loads the parent channel`() = runBlocking {
         val parent = gateway.guildChannel("100")
+        val thread = gateway.thread("300")
+        gateway.registerThread(thread, parent)
         gateway.history(parent, gateway.historyMessage("600", "Parent history"))
-        ingress.receive(mention("200", parent, source = gateway.thread("300")))
+        ingress.receive(gateway.event("200", thread, "<@999> hello").toIncomingMessage())
         val chat = inputs.single().second as DiscordBackedChatPlatformAdapter
 
         val page = chat.loadChannelHistory("100", 10, null)
@@ -313,22 +362,4 @@ class DiscordRoutingTest {
 
         assertEquals("Discord channel 101 is outside this adapter's project.", error.message)
     }
-
-    private fun mention(id: String, parent: MessageChannel, source: ThreadChannel) =
-        DiscordIncomingMessage(
-            id = id,
-            route =
-                DiscordMessageRoute(
-                    source,
-                    parent,
-                    threadId = source.id,
-                    starterMessageId = null,
-                    startedThread = null,
-                ),
-            createdAtMs = 1_000,
-            authorId = "500",
-            authorName = "User",
-            text = "<@999> hello",
-            kind = DiscordMessageKind.GUILD_MENTION,
-        )
 }

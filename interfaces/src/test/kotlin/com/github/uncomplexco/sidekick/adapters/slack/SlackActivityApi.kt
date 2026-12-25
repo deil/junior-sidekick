@@ -31,7 +31,14 @@ import kotlinx.coroutines.CompletableDeferred
 import org.mockito.Mockito.mock
 
 internal fun slackPlatformForOutputTests(client: MethodsClient, scope: SidekickCoroutineScope) =
-    SlackPlatformService(client, SlackApiClientImpl(), mock(SlackFileIngestor::class.java), scope)
+    SlackPlatformService(
+        client,
+        SlackApiClientImpl(),
+        mock(SlackFileIngestor::class.java),
+        scope,
+        "USIDEKICK",
+        "B123",
+    )
 
 internal fun slackTurnOutput(
     client: MethodsClient,

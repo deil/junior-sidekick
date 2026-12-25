@@ -4,7 +4,6 @@ import com.github.uncomplexco.sidekick.adapters.discord.DiscordIncomingMessage
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordIngress
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordJdaTestGateway
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordMessageKind
-import com.github.uncomplexco.sidekick.adapters.discord.DiscordMessageRoute
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordPlatformService
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsFactory
@@ -71,7 +70,6 @@ class ChatFileIngestorTest {
             val ingestor = ChatFileIngestor(paths, mock(ImageSummarizer::class.java))
             val received = mutableListOf<IncomingChatFile>()
             val gateway = DiscordJdaTestGateway()
-            val dm = gateway.dm("123")
             val ingress =
                 DiscordIngress(DiscordPlatformService(gateway.jda, ingestor, runtimeScope)) {
                     _,
@@ -82,7 +80,8 @@ class ChatFileIngestorTest {
             val message =
                 DiscordIncomingMessage(
                     id = "message",
-                    route = DiscordMessageRoute(dm, dm, null, null, null),
+                    channelId = "123",
+                    threadId = null,
                     createdAtMs = 1,
                     authorId = "user",
                     authorName = "User",

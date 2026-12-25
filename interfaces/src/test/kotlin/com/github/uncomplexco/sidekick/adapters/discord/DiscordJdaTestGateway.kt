@@ -2,6 +2,7 @@ package com.github.uncomplexco.sidekick.adapters.discord
 
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import net.dv8tion.jda.api.JDA
@@ -11,16 +12,18 @@ import net.dv8tion.jda.api.entities.MessageHistory
 import net.dv8tion.jda.api.entities.SelfUser
 import net.dv8tion.jda.api.entities.User
 import net.dv8tion.jda.api.entities.channel.ChannelType
-import net.dv8tion.jda.api.entities.channel.attribute.IThreadContainer
 import net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel
+import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
+import net.dv8tion.jda.api.entities.channel.unions.GuildMessageChannelUnion
 import net.dv8tion.jda.api.entities.channel.unions.IThreadContainerUnion
 import net.dv8tion.jda.api.entities.channel.unions.MessageChannelUnion
 import net.dv8tion.jda.api.entities.emoji.Emoji
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import net.dv8tion.jda.api.requests.RestAction
+import net.dv8tion.jda.api.requests.restaction.CacheRestAction
 import net.dv8tion.jda.api.requests.restaction.MessageCreateAction
 import net.dv8tion.jda.api.requests.restaction.MessageEditAction
 import net.dv8tion.jda.api.requests.restaction.ThreadChannelAction
@@ -33,13 +36,17 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.withSettings
 
-internal class DiscordJdaTestGateway {
+internal class DiscordJdaTestGateway(guildId: String = "700") {
     val jda = mock(JDA::class.java)
     val createdThreads = CopyOnWriteArrayList<Pair<String, String>>()
     val reactions = CopyOnWriteArrayList<Reaction>()
     val sendAllowedMentions = CopyOnWriteArrayList<Set<Message.MentionType>?>()
     val editAllowedMentions = CopyOnWriteArrayList<Set<Message.MentionType>?>()
     private val guild = mock(Guild::class.java)
+    private val guildChannels = ConcurrentHashMap<String, GuildMessageChannel>()
+    private val privateChannels = ConcurrentHashMap<String, PrivateChannel>()
+    private val activeThreads = ConcurrentHashMap<String, ThreadChannel>()
+    private val cachedThreads = ConcurrentHashMap<String, ThreadChannel>()
 
     data class Reaction(
         val channelId: String,
@@ -53,7 +60,21 @@ internal class DiscordJdaTestGateway {
         `when`(bot.id).thenReturn("999")
         `when`(bot.name).thenReturn("Sidekick")
         `when`(jda.selfUser).thenReturn(bot)
-        `when`(guild.id).thenReturn("700")
+        `when`(guild.id).thenReturn(guildId)
+        `when`(jda.getChannelById(any<Class<GuildMessageChannel>>(), anyString())).thenAnswer {
+            guildChannels[it.getArgument<String>(1)]
+        }
+        `when`(jda.getPrivateChannelById(anyString())).thenAnswer {
+            privateChannels[it.getArgument<String>(0)]
+        }
+        `when`(jda.getThreadChannelById(anyString())).thenAnswer {
+            cachedThreads[it.getArgument<String>(0)]
+        }
+        val retrieveActiveThreads = action {
+            cachedThreads.putAll(activeThreads)
+            activeThreads.values.toList()
+        }
+        `when`(guild.retrieveActiveThreads()).thenReturn(retrieveActiveThreads)
     }
 
     fun dm(id: String): PrivateChannel {
@@ -63,10 +84,27 @@ internal class DiscordJdaTestGateway {
                 withSettings().extraInterfaces(MessageChannelUnion::class.java),
             )
         `when`(channel.id).thenReturn(id)
+        `when`(channel.name).thenReturn("dm-$id")
+        `when`(channel.type).thenReturn(ChannelType.PRIVATE)
+        privateChannels[id] = channel
         return channel
     }
 
-    fun guildChannel(id: String): TextChannel {
+    fun evictDm(id: String) {
+        privateChannels.remove(id)
+    }
+
+    fun allowReopeningDm(userId: String, channel: PrivateChannel) {
+        @Suppress("UNCHECKED_CAST")
+        val action = mock(CacheRestAction::class.java) as CacheRestAction<PrivateChannel>
+        `when`(action.complete()).thenAnswer {
+            privateChannels[channel.id] = channel
+            channel
+        }
+        `when`(jda.openPrivateChannelById(userId)).thenReturn(action)
+    }
+
+    fun guildChannel(id: String, name: String = "channel-$id"): TextChannel {
         val channel =
             mock(
                 TextChannel::class.java,
@@ -74,12 +112,14 @@ internal class DiscordJdaTestGateway {
                     .extraInterfaces(
                         MessageChannelUnion::class.java,
                         IThreadContainerUnion::class.java,
+                        GuildMessageChannelUnion::class.java,
                     ),
             )
         `when`(channel.id).thenReturn(id)
-        `when`(channel.name).thenReturn("channel-$id")
+        `when`(channel.name).thenReturn(name)
         `when`(channel.type).thenReturn(ChannelType.TEXT)
         `when`(channel.guild).thenReturn(guild)
+        guildChannels[id] = channel
         return channel
     }
 
@@ -87,9 +127,15 @@ internal class DiscordJdaTestGateway {
         id: String,
         channel: TextChannel,
         startedThread: ThreadChannel? = null,
+    ): MessageReceivedEvent = event(id, channel, "<@999> hello", startedThread)
+
+    fun event(
+        id: String,
+        channel: MessageChannel,
+        text: String,
+        startedThread: ThreadChannel? = null,
     ): MessageReceivedEvent {
-        val message = historyMessage(id, "<@999> hello")
-        `when`(message.idLong).thenReturn(id.toLong())
+        val message = historyMessage(id, text)
         `when`(message.channel).thenReturn(channel as MessageChannelUnion)
         `when`(message.startedThread).thenReturn(startedThread)
         return MessageReceivedEvent(jda, 1, message)
@@ -102,27 +148,47 @@ internal class DiscordJdaTestGateway {
                 withSettings().extraInterfaces(MessageChannelUnion::class.java),
             )
         `when`(channel.id).thenReturn(id)
+        `when`(channel.type).thenReturn(ChannelType.GUILD_PUBLIC_THREAD)
+        `when`(channel.guild).thenReturn(guild)
         return channel
     }
 
     fun createThread(
-        parent: IThreadContainer,
+        parent: TextChannel,
         starterId: String,
         thread: ThreadChannel,
         beforeCreate: () -> Unit = {},
     ) {
+        setThreadParent(thread, parent)
         val action = mock(ThreadChannelAction::class.java)
         `when`(action.complete()).thenAnswer {
             createdThreads += parent.id to starterId
             beforeCreate()
+            activeThreads[thread.id] = thread
+            cachedThreads[thread.id] = thread
             thread
         }
         `when`(parent.createThreadChannel("Sidekick", starterId)).thenReturn(action)
     }
 
     fun registerThread(thread: ThreadChannel, parent: TextChannel) {
+        setThreadParent(thread, parent)
+        activeThreads[thread.id] = thread
+        cachedThreads[thread.id] = thread
+    }
+
+    fun evictThread(id: String) {
+        cachedThreads.remove(id)
+    }
+
+    fun removeThread(id: String) {
+        activeThreads.remove(id)
+        cachedThreads.remove(id)
+    }
+
+    private fun setThreadParent(thread: ThreadChannel, parent: TextChannel) {
         `when`(thread.parentChannel).thenReturn(parent as IThreadContainerUnion)
-        `when`(jda.getThreadChannelById(thread.id)).thenReturn(thread)
+        `when`(thread.parentMessageChannel).thenReturn(parent as GuildMessageChannelUnion)
     }
 
     fun send(channel: MessageChannel, onSend: (String) -> DiscordSentMessage) {

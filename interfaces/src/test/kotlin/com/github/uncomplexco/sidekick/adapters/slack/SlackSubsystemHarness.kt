@@ -145,13 +145,13 @@ internal class SlackSubsystemHarness(
                 scope,
                 SlackApiClientImpl(),
                 ChatUiRenderer(),
+                SlackBotProfile(),
             )
         app =
             factory.slackApp(
                 agentConfig = config,
                 slackAdapterConfig = appConfig,
                 sharedContext = SharedContext(),
-                slackBotProfile = SlackBotProfile(),
                 eventDeduper = HandledEventsDeduper(),
                 receiveChatMessage = receiveChatMessage,
                 incomingMessages = queue,
