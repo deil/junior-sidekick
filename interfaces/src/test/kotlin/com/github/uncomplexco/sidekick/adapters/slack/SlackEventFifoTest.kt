@@ -116,7 +116,7 @@ class SlackEventFifoTest {
 
             allowSlowLookup.countDown()
             harness.awaitQueueIdle()
-            val recorded = harness.enqueued.map { it.message }
+            val recorded = harness.enqueued.map { it.event.message }
             assertEquals(
                 listOf("1700000011.000", "1700000012.000", "1700000013.000"),
                 recorded.map { it.id },

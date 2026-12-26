@@ -14,9 +14,9 @@ Slack can deliver more than one event for the same user message. A channel menti
 
 App mentions are always explicit turns. Sidekick ignores its own plain message events and leaves channel mentions to the `app_mention` path. A DM can contain a Sidekick mention and still arrive as an assistant message.
 
-Slack ingress submits the original channel and nullable thread ID with the normalized message to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen before enqueueing. The queue groups admitted events by the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; without a [Stop](turn-flow.md#stop), remaining input after the last steering drain forms the next turn.
+Slack ingress submits the original channel and nullable thread ID with the normalized message to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen before enqueueing. The [session Inbox](turn-flow.md#session-inbox) stores the original event under the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; without a [Stop](turn-flow.md#stop), remaining input after the last steering drain forms the next turn.
 
-Pending messages retain their SQLite batch keys and serialization. A legacy key becomes drainable when an admitted event matches it and the consumer resolves the Project's chat adapter. If that adapter is missing, pending rows remain in SQLite. The queue reconstructs each event's original channel and thread from that key, and drains across keys in SQLite row ID order. Startup does not replay pending rows.
+Legacy pending-message rows keep their SQLite batch keys and serialization. Chat ingress writes and drains only Inbox items; it does not replay or migrate the legacy rows.
 
 ## Session subscription
 

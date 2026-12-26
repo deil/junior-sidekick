@@ -23,6 +23,7 @@ import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
@@ -68,7 +69,7 @@ class DiscordBootWiringTest {
     }
 
     @Test
-    fun `Spring queue resolves the Discord project adapter and publishes its turn`() = runBlocking {
+    fun `Spring Inbox resolves the Discord project adapter and publishes its turn`() = runBlocking {
         val parent = discord.guildChannel("100")
         val thread = discord.thread("200")
         discord.registerStarterThread(thread, parent)
@@ -82,15 +83,15 @@ class DiscordBootWiringTest {
         val session = ConversationId("100", "200")
 
         ingress.receive(discord.guildMention("200", parent).toIncomingMessage())
-        joinQueue()
+        joinInbox()
 
         assertEquals("Spring reply", sent.single().lineSequence().first())
         assertEquals(listOf("200", "201"), store.load(session).messages.map { it.id })
-        assertEquals(emptyList(), pendingMessageIds("""["single","CHANNEL","100",null,"200"]"""))
+        assertEquals(emptyList(), pendingInput(session.lockKey()))
     }
 
     @Test
-    fun `Spring queue retains committed rows when the project adapter is missing`() = runBlocking {
+    fun `Spring Inbox retains committed rows when the project adapter is missing`() = runBlocking {
         val parent = discord.guildChannel("101")
         val session = ConversationId("101", "202")
         projects.addIfAbsent(
@@ -98,39 +99,69 @@ class DiscordBootWiringTest {
         )
 
         ingress.receive(discord.guildMention("202", parent).toIncomingMessage())
-        joinQueue()
+        joinInbox()
 
-        assertEquals(listOf("202"), pendingMessageIds("""["single","CHANNEL","101",null,"202"]"""))
+        assertEquals(
+            listOf(
+                PendingInput(
+                    assertNotNull(projects.findByUid("101")?.id),
+                    "chat:Message",
+                    "101",
+                    null,
+                    "202",
+                )
+            ),
+            pendingInput(session.lockKey()),
+        )
         assertFalse(store.exists(session))
     }
 
-    private fun pendingMessageIds(batchKey: String): List<String?> =
+    private data class PendingInput(
+        val projectId: Long,
+        val type: String,
+        val channel: String,
+        val thread: String?,
+        val messageId: String,
+    )
+
+    private fun pendingInput(sessionUid: String): List<PendingInput> =
         jdbc
             .sql(
                 """
-                SELECT json_extract(message_json, '$.id')
-                FROM pending_incoming_messages
-                WHERE platform = 'DISCORD' AND batch_key = :batchKey
-                ORDER BY id
+                SELECT sessions.project_id, inbox_items.type,
+                       json_extract(payload_json, '$.channelId') AS channel,
+                       json_extract(payload_json, '$.threadId') AS thread,
+                       json_extract(payload_json, '$.message.id') AS message_id
+                FROM inbox_items JOIN sessions ON sessions.id = inbox_items.session_id
+                WHERE sessions.uid = :sessionUid
+                ORDER BY inbox_items.id
                 """
                     .trimIndent()
             )
-            .param("batchKey", batchKey)
-            .query(String::class.java)
+            .param("sessionUid", sessionUid)
+            .query { row, _ ->
+                PendingInput(
+                    row.getLong("project_id"),
+                    row.getString("type"),
+                    row.getString("channel"),
+                    row.getString("thread"),
+                    row.getString("message_id"),
+                )
+            }
             .list()
 
-    private suspend fun joinQueue() {
-        withTimeout(5_000) { queueJob.children.toList().forEach { it.join() } }
+    private suspend fun joinInbox() {
+        withTimeout(5_000) { inboxJob.children.toList().forEach { it.join() } }
     }
 
     companion object {
         @TempDir @JvmField var directory: Path? = null
         private val discord = DiscordJdaTestGateway()
-        private val queueJob = SupervisorJob()
+        private val inboxJob = SupervisorJob()
 
         @JvmStatic fun gateway(): JDA = discord.jda
 
-        @JvmStatic fun sidekickCoroutineScope() = SidekickCoroutineScope(CoroutineScope(queueJob))
+        @JvmStatic fun sidekickCoroutineScope() = SidekickCoroutineScope(CoroutineScope(inboxJob))
 
         @JvmStatic
         fun agentTurnExecutor() = AgentTurnExecutor { _, _, _, _ ->

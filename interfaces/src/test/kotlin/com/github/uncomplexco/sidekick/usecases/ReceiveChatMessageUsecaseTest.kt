@@ -23,7 +23,6 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.Project
-import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
@@ -231,8 +230,7 @@ class ReceiveChatMessageUsecaseTest {
         val thread = ChatConversationId("C123", "thread")
         val conversation = ConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
-        harness.chatSessions.sessions.insert(conversation.lockKey(), 1L, Instant.EPOCH)
-        harness.chatSessions.subscriptions.subscribe(conversation.lockKey(), source)
+        harness.subscribe(thread)
         harness.store.save(
             conversation,
             harness.store.load(conversation).also {
@@ -511,8 +509,7 @@ class ReceiveChatMessageUsecaseTest {
             val harness = Harness(dir) { _, _, _, _ -> error("Agent must not run") }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
-            harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
-            harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+            harness.subscribe(thread)
             val chat = harness.chat
 
             // Act
@@ -605,8 +602,7 @@ class ReceiveChatMessageUsecaseTest {
             val harness = Harness(dir)
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
-            harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
-            harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+            harness.subscribe(thread)
             val chat = harness.chat
 
             // Act
@@ -699,7 +695,8 @@ class ReceiveChatMessageUsecaseTest {
             val harness = Harness(dir, chat) { _, _, _, _ -> error("Agent must not run") }
             val target = ConversationId("target-channel", "original-thread")
             val source = SubscriptionSource("discord:Thread", "source-thread")
-            harness.chatSessions.sessions.insert(target.lockKey(), null, Instant.EPOCH)
+            val sourceProjectId = harness.recordProject("source-channel")
+            harness.chatSessions.sessions.insert(target.lockKey(), sourceProjectId, Instant.EPOCH)
             harness.chatSessions.subscriptions.subscribe(target.lockKey(), source)
 
             val result =
@@ -736,11 +733,7 @@ class ReceiveChatMessageUsecaseTest {
                         )
                 )
             val harness = Harness(dir, chat)
-            harness.chatSessions.sessions.insert("C123:passive-thread", 1L, Instant.EPOCH)
-            harness.chatSessions.subscriptions.subscribe(
-                "C123:passive-thread",
-                SubscriptionSource("slack:Thread", "C123:passive-thread"),
-            )
+            harness.subscribe(ChatConversationId("C123", "passive-thread"))
 
             // Act
             harness.usecase.execute(
@@ -816,7 +809,7 @@ class ReceiveChatMessageUsecaseTest {
                 )
             )
             turnStarted.await()
-            harness.queue.requestStop(thread)
+            harness.inbox.requestStop("C123:thread")
             finishStopped.complete(Unit)
             harness.joinTurns()
             val afterStop =
@@ -867,7 +860,7 @@ class ReceiveChatMessageUsecaseTest {
                 )
             )
             turnStarted.await()
-            harness.queue.requestStop(thread)
+            harness.inbox.requestStop("C123:thread")
             val duringStop =
                 harness.usecase.execute(
                     ReceiveChatMessageUsecase.Command(
@@ -891,8 +884,7 @@ class ReceiveChatMessageUsecaseTest {
         val harness = Harness(dir)
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
-        harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
-        harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+        harness.subscribe(thread)
         val base = StubChatAdapter()
         val attemptedReplies = mutableListOf<String>()
         val failingAckChat =
@@ -934,8 +926,7 @@ class ReceiveChatMessageUsecaseTest {
         val harness = Harness(dir)
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
-        harness.chatSessions.sessions.insert("C123:thread", 1L, Instant.EPOCH)
-        harness.chatSessions.subscriptions.subscribe("C123:thread", source)
+        harness.subscribe(thread)
         val base = StubChatAdapter()
         val cancellingAckChat =
             object : ChatPlatformAdapter by base {
@@ -1002,12 +993,25 @@ class ReceiveChatMessageUsecaseTest {
                 SidekickCoroutineScope(CoroutineScope(scopeJob)),
                 coordinator,
                 chat,
-                chatSessions.chatSubscriptions,
-                Projects(projectsRepo, chat.platform),
+                chatSessions,
+                projectsRepo,
                 usersService(),
             )
         val usecase = ingress.receive
-        val queue = ingress.queue
+        val inbox = ingress.inbox
+
+        fun recordProject(channel: String): Long {
+            check(
+                projectsRepo.addIfAbsent(
+                    Project(channel, chat.platform, channel, channel, Instant.EPOCH)
+                )
+            )
+            return requireNotNull(projectsRepo.findByUid(channel)?.id)
+        }
+
+        suspend fun subscribe(chatId: ChatConversationId) {
+            chatSessions.chatSubscriptions.subscribe(chatId, recordProject(chatId.channelId))
+        }
 
         suspend fun joinTurns() {
             withTimeout(10_000) { scopeJob.children.toList().forEach { it.join() } }

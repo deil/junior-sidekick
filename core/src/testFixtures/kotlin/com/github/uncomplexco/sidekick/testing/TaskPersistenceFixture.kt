@@ -1,6 +1,8 @@
 package com.github.uncomplexco.sidekick.testing
 
 import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteConfiguration
+import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteInboxRepository
+import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteProjectsRepository
 import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteSessionsRepository
 import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteSubscriptionsRepository
 import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteTasksRepository
@@ -20,9 +22,12 @@ class TaskPersistenceFixture(config: AgentConfig) {
     private val configuration = SqliteConfiguration()
     private val source = configuration.sidekickDataSource(config)
     private val jdbc = configuration.sidekickJdbcClient(source)
+    private val transactionTemplate = configuration.sidekickTransactions(source)
+    val inbox = SqliteInboxRepository(jdbc, transactionTemplate)
+    val projects = SqliteProjectsRepository(jdbc)
     val sessions = SqliteSessionsRepository(jdbc)
     val subscriptions = SqliteSubscriptionsRepository(jdbc)
-    val transactions = SqliteTransactionRunner(configuration.sidekickTransactions(source))
+    val transactions = SqliteTransactionRunner(transactionTemplate)
     val taskRecorder =
         TaskRecorder(
             sessions,

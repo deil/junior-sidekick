@@ -104,7 +104,7 @@ todo messages; their final response delivery is unchanged.
 
 **Slack owns the native Stop button.** Sidekick reports `processing` via [`agents.sessions.setStatus`](https://docs.slack.dev/reference/methods/agents.sessions.setStatus/#starting-work). Slack shows Stop while processing if the app subscribes to [`agent_session_stopped`](https://docs.slack.dev/reference/events/agent_session_stopped/); otherwise Slack shows a non-interactive loading indicator. The API does not accept custom loading text.
 
-The event identifies the chat by `channel` and `thread_ts`, with no Sidekick turn ID. This includes a thread rooted at an incoming mention or DM. The adapter forwards the request asynchronously and ACKs Slack immediately. The transport ACK is separate from the [user-facing Stop confirmation](../../turn-flow.md#stop).
+The event identifies the chat by `channel` and `thread_ts`, with no Sidekick turn ID. This includes a thread rooted at an incoming mention or DM. The adapter ACKs Slack immediately and sends Stop through the same FIFO as message ingress, using `ConversationId(channel, thread_ts).lockKey()` even after the thread unsubscribes. Events missing either identifier are acknowledged and ignored. The transport ACK is separate from the [user-facing Stop confirmation](../../turn-flow.md#stop).
 
 Slack does not reset `processing` on click or on a posted reply. Sidekick renews `processing` every eight seconds while working and explicitly reports `active` during cleanup. Slack's [one-hour processing timeout](https://docs.slack.dev/ai/agent-sessions/#session-timeouts) is separate from Stop.
 

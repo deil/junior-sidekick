@@ -2,13 +2,12 @@ package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
-import com.github.uncomplexco.sidekick.application.chat.BatchKey
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Project
@@ -20,9 +19,10 @@ import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
-import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import com.github.uncomplexco.sidekick.ports.InboxRepository
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryUsersRepository
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
@@ -44,10 +44,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 
 internal data class EnqueuedEntry(
-    val key: BatchKey,
-    val message: IncomingMessage,
+    val sessionUid: String,
+    val type: String,
+    val event: ChatMessageEvent,
 )
 
 internal data class DispatchedBatch(
@@ -88,7 +92,7 @@ internal class SlackSubsystemHarness(
     val projectsRepo = InMemoryProjectsRepository()
     val usersRepo = InMemoryUsersRepository()
 
-    private val recordedEnqueued = RecordingIncomingMessagesRepository()
+    private val recordedEnqueued = RecordingInboxRepository(chatSessions.sessions)
     private val recordedDispatched = mutableListOf<DispatchedBatch>()
     private val scopeJob = SupervisorJob()
     private val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
@@ -132,10 +136,12 @@ internal class SlackSubsystemHarness(
                 ChatUiRenderer(),
                 SlackBotProfile(),
             )
-        val queue =
-            IncomingMessageQueue(
+        val inbox =
+            Inbox(
                 scope,
                 recordedEnqueued,
+                chatSessions.sessions,
+                projectsRepo,
                 findChat = mapOf(slackPlatform.platform to slackPlatform)::get,
             ) { conversationId, events, chat, inbox ->
                 val first = events.first()
@@ -151,7 +157,7 @@ internal class SlackSubsystemHarness(
             }
         val receiveChatMessage =
             ReceiveChatMessageUsecase(
-                queue,
+                inbox,
                 chatSessions.chatSubscriptions,
                 Projects(projectsRepo, ChatPlatform.SLACK),
                 UsersService(usersRepo),
@@ -163,7 +169,7 @@ internal class SlackSubsystemHarness(
                 sharedContext = SharedContext(),
                 eventDeduper = HandledEventsDeduper(),
                 receiveChatMessage = receiveChatMessage,
-                incomingMessages = queue,
+                inbox = inbox,
                 slack = slackPlatform,
                 eventExecutor = eventExecutor,
             )
@@ -173,7 +179,7 @@ internal class SlackSubsystemHarness(
         get() = recordedEnqueued.entries()
 
     val enqueuedMessageIds: List<String>
-        get() = recordedEnqueued.entries().map { it.message.id }
+        get() = enqueued.map { it.event.message.id }
 
     val dispatched: List<DispatchedBatch>
         get() = synchronized(recordedDispatched) { recordedDispatched.toList() }
@@ -324,18 +330,19 @@ internal class SlackSubsystemHarness(
         usernamesCache.clear()
     }
 
-    private class RecordingIncomingMessagesRepository : IncomingMessagesRepository {
-        private val delegate = InMemoryIncomingMessagesRepository()
+    private class RecordingInboxRepository(sessions: SessionsRepository) : InboxRepository {
+        private val delegate = InMemoryInboxRepository(sessions)
         private val recorded = mutableListOf<EnqueuedEntry>()
 
         @Synchronized fun entries(): List<EnqueuedEntry> = recorded.toList()
 
-        override suspend fun append(key: BatchKey, message: IncomingMessage): Long {
-            synchronized(this) { recorded += EnqueuedEntry(key, message) }
-            return delegate.append(key, message)
+        override suspend fun enqueue(sessionUid: String, type: String, payload: JsonElement) {
+            delegate.enqueue(sessionUid, type, payload)
+            val event = Json.decodeFromJsonElement<ChatMessageEvent>(payload)
+            synchronized(this) { recorded += EnqueuedEntry(sessionUid, type, event) }
         }
 
-        override suspend fun drain(keys: Set<BatchKey>) = delegate.drain(keys)
+        override suspend fun drain(sessionUid: String) = delegate.drain(sessionUid)
     }
 
     companion object {

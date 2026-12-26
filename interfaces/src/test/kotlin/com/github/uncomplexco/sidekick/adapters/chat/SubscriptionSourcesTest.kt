@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -14,10 +15,9 @@ import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
-import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.model.event.AppMentionEvent
@@ -214,19 +214,24 @@ class SubscriptionSourcesTest {
     ) {
         val dispatchedIds = ConcurrentLinkedQueue<String>()
         private val chatSessions = InMemoryChatSessions()
-        private val chat = StubChatAdapter(channelLookup = { ChatChannelDetails(visibility) })
-        private val queue =
-            incomingMessageQueue(
+        private val projects = InMemoryProjectsRepository()
+        private val chat =
+            StubChatAdapter(platform = platform, channelLookup = { ChatChannelDetails(visibility) })
+        private val inbox =
+            Inbox(
                 SidekickCoroutineScope(CoroutineScope(scopeJob)),
-                InMemoryIncomingMessagesRepository(),
-            ) { _, events, _ ->
+                InMemoryInboxRepository(chatSessions.sessions),
+                chatSessions.sessions,
+                projects,
+                mapOf(platform to chat)::get,
+            ) { _, events, _, _ ->
                 dispatchedIds.addAll(events.map { it.message.id })
             }
         private val usecase =
             ReceiveChatMessageUsecase(
-                queue,
+                inbox,
                 chatSessions.chatSubscriptions,
-                Projects(InMemoryProjectsRepository(), platform),
+                Projects(projects, platform),
                 usersService(),
             )
 

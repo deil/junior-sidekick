@@ -21,11 +21,10 @@ import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifi
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
+import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
-import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
-import com.github.uncomplexco.sidekick.testing.projectsService
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
@@ -38,8 +37,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -212,6 +213,8 @@ class SlackActivityTest {
         val slack = SlackActivityApi { test.testScheduler.currentTime }
         val agentStarted = CompletableDeferred<Unit>()
         val finishAgent = CompletableDeferred<Unit>()
+        private val inboxJob = SupervisorJob()
+        private val inboxScope = SidekickCoroutineScope(CoroutineScope(inboxJob))
         private val scope = SidekickCoroutineScope(test.backgroundScope)
         private val config =
             AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
@@ -267,22 +270,18 @@ class SlackActivityTest {
                 "UBOT",
                 null,
             )
-        private val queue =
-            incomingMessageQueue(
-                scope,
+        private val ingress =
+            ChatIngressFixture(
+                inboxScope,
                 coordinator,
-                InMemoryIncomingMessagesRepository(),
                 slackPlatform,
-            )
-        private val incoming =
-            ReceiveChatMessageUsecase(
-                queue,
-                InMemoryChatSessions().chatSubscriptions,
-                projectsService(),
+                InMemoryChatSessions(),
+                InMemoryProjectsRepository(),
                 usersService(),
             )
         private val eventExecutor = SlackEventExecutor()
-        private val stopHandler = slackStopHandler(queue, HandledEventsDeduper(), eventExecutor)
+        private val stopHandler =
+            slackStopHandler(ingress.inbox, HandledEventsDeduper(), eventExecutor)
 
         suspend fun receive(index: Int) {
             val conversation = ChatConversationId(CHANNEL, THREAD)
@@ -294,7 +293,7 @@ class SlackActivityTest {
                     "request $index",
                     IncomingMessageType.ASSISTANT_MESSAGE,
                 )
-            incoming.execute(
+            ingress.receive.execute(
                 ReceiveChatMessageUsecase.Command(
                     conversation,
                     message,
@@ -326,9 +325,15 @@ class SlackActivityTest {
         override fun close() {
             eventExecutor.close()
             val workers = test.backgroundScope.coroutineContext[Job]!!.children.toList()
+            inboxScope.close()
             scope.close()
             test.testScheduler.runCurrent()
-            runBlocking { withTimeout(5_000) { workers.forEach { it.join() } } }
+            runBlocking {
+                withTimeout(5_000) {
+                    inboxJob.join()
+                    workers.forEach { it.join() }
+                }
+            }
         }
     }
 
@@ -336,7 +341,7 @@ class SlackActivityTest {
         private const val CHANNEL = "D123"
         private const val THREAD = "1700000000.000"
 
-        // Queue work runs on Default; do not auto-advance the activity clock while awaiting it.
+        // Inbox work uses a real dispatcher; await it without advancing the activity clock.
         private fun awaitExternal(signal: CompletableDeferred<Unit>) = runBlocking {
             withTimeout(5_000) { signal.await() }
         }

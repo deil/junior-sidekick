@@ -14,6 +14,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -26,7 +27,6 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.ProjectType
-import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
@@ -42,15 +42,14 @@ import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecisio
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationReason
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
+import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
-import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
+import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
-import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -545,7 +544,7 @@ class DiscordAdapterTest {
                     dir.resolve("workspace").toString(),
                 )
             config.botUsername = "999"
-            val projects = sqliteProjectsRepository(config)
+            val persistence = TaskPersistenceFixture(config)
             val store = FilesystemConversationStateStore(config, ChatPlatform.DISCORD)
             val manager =
                 SessionManager(
@@ -580,17 +579,21 @@ class DiscordAdapterTest {
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
-                ReceiveChatMessageUsecase(
-                    incomingMessageQueue(
+                ChatIngressFixture(
                         scope,
                         coordinator,
-                        InMemoryIncomingMessagesRepository(),
                         platform,
-                    ),
-                    InMemoryChatSessions().chatSubscriptions,
-                    Projects(projects, ChatPlatform.DISCORD),
-                    usersService(),
-                )
+                        ChatSubscriptions(
+                            persistence.sessions,
+                            persistence.subscriptions,
+                            persistence.transactions,
+                        ),
+                        persistence.projects,
+                        usersService(),
+                        persistence.sessions,
+                        persistence.inbox,
+                    )
+                    .receive
             val sent = mutableListOf<String>()
             val ingress = DiscordIngress(platform) { usecase.execute(it) }
 
@@ -636,7 +639,7 @@ class DiscordAdapterTest {
                     dir.resolve("workspace").toString(),
                 )
             config.botUsername = "999"
-            val projects = sqliteProjectsRepository(config)
+            val persistence = TaskPersistenceFixture(config)
             val store = FilesystemConversationStateStore(config, ChatPlatform.DISCORD)
             val manager =
                 SessionManager(
@@ -671,17 +674,21 @@ class DiscordAdapterTest {
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
-                ReceiveChatMessageUsecase(
-                    incomingMessageQueue(
+                ChatIngressFixture(
                         scope,
                         coordinator,
-                        InMemoryIncomingMessagesRepository(),
                         platform,
-                    ),
-                    InMemoryChatSessions().chatSubscriptions,
-                    Projects(projects, ChatPlatform.DISCORD),
-                    usersService(),
-                )
+                        ChatSubscriptions(
+                            persistence.sessions,
+                            persistence.subscriptions,
+                            persistence.transactions,
+                        ),
+                        persistence.projects,
+                        usersService(),
+                        persistence.sessions,
+                        persistence.inbox,
+                    )
+                    .receive
             val sent = mutableListOf<String>()
             val ingress = DiscordIngress(platform) { usecase.execute(it) }
 
@@ -775,17 +782,15 @@ class DiscordAdapterTest {
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
-                ReceiveChatMessageUsecase(
-                    incomingMessageQueue(
+                ChatIngressFixture(
                         scope,
                         coordinator,
-                        InMemoryIncomingMessagesRepository(),
                         platform,
-                    ),
-                    chatSessions.chatSubscriptions,
-                    Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
-                    usersService(),
-                )
+                        chatSessions,
+                        InMemoryProjectsRepository(),
+                        usersService(),
+                    )
+                    .receive
             val sent = mutableListOf<String>()
             val ingress = DiscordIngress(platform) { usecase.execute(it) }
             val parent = gateway.guildChannel("123456789012345678", "support")
@@ -887,17 +892,15 @@ class DiscordAdapterTest {
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
             val usecase =
-                ReceiveChatMessageUsecase(
-                    incomingMessageQueue(
+                ChatIngressFixture(
                         scope,
                         coordinator,
-                        InMemoryIncomingMessagesRepository(),
                         platform,
-                    ),
-                    chatSessions.chatSubscriptions,
-                    Projects(InMemoryProjectsRepository(), ChatPlatform.DISCORD),
-                    usersService(),
-                )
+                        chatSessions,
+                        InMemoryProjectsRepository(),
+                        usersService(),
+                    )
+                    .receive
             val sent = mutableListOf<String>()
             val ingress = DiscordIngress(platform) { usecase.execute(it) }
             val dm = gateway.dm("123456789012345678")

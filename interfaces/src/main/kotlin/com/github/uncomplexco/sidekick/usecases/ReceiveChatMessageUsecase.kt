@@ -6,14 +6,16 @@ import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
 import org.springframework.stereotype.Component
 
 private val UNSUBSCRIBE_COMMAND_RE =
@@ -24,7 +26,7 @@ private val UNSUBSCRIBE_COMMAND_RE =
 
 @Component
 class ReceiveChatMessageUsecase(
-    private val queue: IncomingMessageQueue,
+    private val inbox: Inbox,
     private val chatSubscriptions: ChatSubscriptions,
     private val projects: Projects,
     private val users: UsersService,
@@ -55,7 +57,12 @@ class ReceiveChatMessageUsecase(
             }
 
         users.record(message.sender, chat)
-        val enqueued = queue.enqueue(chatId, conversationId, message, project.adapter)
+        val enqueued =
+            inbox.enqueue(
+                conversationId.lockKey(),
+                Inbox.CHAT_MESSAGE,
+                Json.encodeToJsonElement(command.event),
+            )
         return if (enqueued) Result.Enqueued(conversationId) else Result.Ignored
     }
 

@@ -1,11 +1,13 @@
 package com.github.uncomplexco.sidekick
 
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
-import com.github.uncomplexco.sidekick.ports.IncomingMessagesRepository
+import com.github.uncomplexco.sidekick.ports.InboxRepository
+import com.github.uncomplexco.sidekick.ports.ProjectsRepository
+import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.ComponentScan
@@ -46,15 +48,19 @@ internal class SidekickConfiguration {
     @Bean(destroyMethod = "close") fun sidekickCoroutineScope() = SidekickCoroutineScope()
 
     @Bean
-    fun incomingMessageQueue(
+    fun inbox(
         scope: SidekickCoroutineScope,
-        messages: IncomingMessagesRepository,
+        items: InboxRepository,
+        sessions: SessionsRepository,
+        projects: ProjectsRepository,
         turns: TurnCoordinator,
         adapters: ObjectProvider<ChatPlatformAdapter>,
-    ): IncomingMessageQueue =
-        IncomingMessageQueue(
+    ): Inbox =
+        Inbox(
             scope,
-            messages,
+            items,
+            sessions,
+            projects,
             findChat = { platform -> adapters.firstOrNull { it.platform == platform } },
         ) { session, events, chat, inbox ->
             turns.run(TurnTrigger.Incoming(session, events, chat), inbox)

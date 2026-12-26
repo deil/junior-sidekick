@@ -3,10 +3,11 @@ package com.github.uncomplexco.sidekick.adapters.slack
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.Loggers
@@ -59,14 +60,20 @@ internal class SlackEventExecutor(
 }
 
 internal fun slackStopHandler(
-    incomingMessages: IncomingMessageQueue,
+    inbox: Inbox,
     eventDeduper: HandledEventsDeduper,
     eventExecutor: SlackEventExecutor,
 ): BoltEventHandler<AgentSessionStoppedEvent> = BoltEventHandler { payload, ctx ->
     val event = payload.event
-    if (eventDeduper.put(event.channel, event.eventTs)) {
-        val conversation = ChatConversationId(event.channel, event.threadTs)
-        eventExecutor.submit { incomingMessages.requestStop(conversation) }
+    val channel = event.channel
+    val threadTs = event.threadTs
+    if (
+        !channel.isNullOrBlank() &&
+            !threadTs.isNullOrBlank() &&
+            eventDeduper.put(channel, event.eventTs)
+    ) {
+        val sessionUid = ConversationId(channel, threadTs).lockKey()
+        eventExecutor.submit { inbox.requestStop(sessionUid) }
     }
     ctx.ack()
 }
@@ -126,7 +133,7 @@ internal class SlackAppFactory {
         sharedContext: SharedContext,
         eventDeduper: HandledEventsDeduper,
         receiveChatMessage: ReceiveChatMessageUsecase,
-        incomingMessages: IncomingMessageQueue,
+        inbox: Inbox,
         slack: SlackPlatformService,
         eventExecutor: SlackEventExecutor,
     ): App {
@@ -140,7 +147,7 @@ internal class SlackAppFactory {
 
         app.event(
             AgentSessionStoppedEvent::class.java,
-            slackStopHandler(incomingMessages, eventDeduper, eventExecutor),
+            slackStopHandler(inbox, eventDeduper, eventExecutor),
         )
 
         app.event(AppHomeOpenedEvent::class.java) { payload, ctx ->

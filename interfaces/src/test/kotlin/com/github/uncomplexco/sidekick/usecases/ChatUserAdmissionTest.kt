@@ -15,7 +15,6 @@ import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
-import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.User
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
@@ -516,8 +515,8 @@ class ChatUserAdmissionTest {
                 SidekickCoroutineScope(CoroutineScope(job)),
                 coordinator,
                 chat,
-                InMemoryChatSessions().chatSubscriptions,
-                Projects(InMemoryProjectsRepository(), ChatPlatform.SLACK),
+                InMemoryChatSessions(),
+                InMemoryProjectsRepository(),
                 UsersService(users, clock),
             )
         return Harness(usecase.receive, job)

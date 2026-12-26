@@ -6,7 +6,7 @@ type: Domain
 
 Sidekick processing is easiest to reason about as durable `Session` state plus a series of `Turn`s.
 
-A chat message can start a new session or continue an existing one. Each resolved session UID has one queue consumer. It drains admitted input in enqueue order across the session's active legacy queue keys. Each batch triggers one turn: record all inputs, decide participation once, run Koog when needed, deliver one reply, and record the outcome for every input.
+A chat message can start a new session or continue an existing one. Each resolved session UID has one Inbox consumer. It drains that session's admitted input in enqueue order. Each batch triggers one turn: record all inputs, decide participation once, run Koog when needed, deliver one reply, and record the outcome for every input.
 
 ## Core model
 
@@ -204,11 +204,9 @@ Session intelligence level is per conversation and defaults to `normal`. The `en
 
 ### Session Inbox
 
-The core `Inbox` accepts `chat:Message` items by session UID. It stores the serialized `ChatMessageEvent`, including the original nullable thread ID. `enqueue` persists before waking the session; `wake` also handles input already in storage. Constructing the Inbox does not replay pending input.
+Production chat ingress submits `chat:Message` items to `Inbox` by session UID. The Inbox stores the serialized `ChatMessageEvent`, including the original nullable thread ID. `enqueue` persists before waking the session; `wake` also handles input already in storage. Constructing the Inbox does not replay pending input.
 
 The Inbox looks up the session by UID, its Project by numeric ID, and the Project's shared chat adapter before draining for a turn. Pending items stay in storage if it cannot resolve an adapter. Each session has one consumer, and the turn's steering inbox expires when the handler exits. `requestStop` does nothing if no consumer is registered. It discards pending items for a registered consumer, including before its first dispatch, and rejects further input while a stopped handler finishes.
-
-Production chat ingress uses the legacy queue described above.
 
 ### Stop
 
@@ -216,7 +214,7 @@ Production chat ingress uses the legacy queue described above.
 
 **Stop is the highest-priority control request at cooperative steering checkpoints.** Sidekick checks before starting a tool batch and at the post-batch steering checkpoint. An already-running batch finishes. If a checkpoint stops the turn, Koog records an interruption error result for each requested tool in that batch, adds no synthetic user or assistant text, and makes no further model request. Final text can win and be delivered normally if the model returns it without reaching another checkpoint.
 
-**Ignore all pending session input, including messages and other events.** The cutoff uses local handling: when Sidekick handles Stop, ignore everything already waiting and all new input handled before the active handler exits. Click time and the transport ACK do not set the cutoff, and delivery order is not guaranteed. Ignored input cannot steer, restart, or become a later turn; if retained in history, it counts as skipped and is never actionable. The current chat queue deletes pending entries for the matching reply target and rejects new input for that target during this window. Only fresh input handled after handler exit is eligible under normal admission rules.
+**Ignore all pending session input, including messages and other events.** The cutoff uses local handling: when Sidekick handles Stop, ignore everything already waiting and all new input handled before the active handler exits. Click time and the transport ACK do not set the cutoff, and delivery order is not guaranteed. Ignored input cannot steer, restart, or become a later turn; if retained in history, it counts as skipped and is never actionable. The Inbox deletes the session's pending entries and rejects new input for that session during this window. Only fresh input handled after handler exit is eligible under normal admission rules.
 
 **Confirm after cleanup.** If the turn stops, mark consumed inputs (the initial batch and any steering already taken into the turn) skipped with `USER_STOPPED` and record usage. Remove processing reactions and end activity, then deliver the distinct Stop confirmation (`STOP_ACK`). Recording the delivered confirmation in session history keeps stopped inputs from being picked up as pending skipped messages on the next turn.
 

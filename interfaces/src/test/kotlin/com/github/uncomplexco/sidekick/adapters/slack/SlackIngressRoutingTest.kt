@@ -5,7 +5,6 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
-import com.github.uncomplexco.sidekick.application.chat.BatchKey
 import com.github.uncomplexco.sidekick.application.chat.ChannelKind
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -18,6 +17,7 @@ import com.github.uncomplexco.sidekick.application.context.SessionContextCompact
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.ProjectType
 import com.github.uncomplexco.sidekick.application.core.SubscriptionSource
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 
 class SlackIngressRoutingTest {
     @TempDir lateinit var dir: Path
@@ -420,7 +421,7 @@ class SlackIngressRoutingTest {
     }
 
     @Test
-    fun `Slack group DM discovery preserves the root mention legacy queue key`() {
+    fun `Slack group DM discovery stores a raw root mention under the canonical session UID`() {
         val channel = "G100"
         val root = "1700000001.000"
         SlackSubsystemHarness(dir).use { slack ->
@@ -440,10 +441,12 @@ class SlackIngressRoutingTest {
 
             assertEquals(200, ack.statusCode)
             assertEquals(ChannelKind.GROUP_DM, assertNotNull(slack.project(channel)).channelKind)
-            assertEquals(
-                BatchKey.Single(ChatConversationId(channel), root),
-                slack.enqueued.single().key,
-            )
+            val entry = slack.enqueued.single()
+            assertEquals("G100:1700000001.000", entry.sessionUid)
+            assertEquals("chat:Message", entry.type)
+            assertEquals("G100", entry.event.channelId)
+            assertNull(entry.event.threadId)
+            assertEquals("1700000001.000", entry.event.message.id)
             assertEquals(ConversationId(channel, root), slack.dispatched.single().conversationId)
         }
     }
@@ -688,9 +691,9 @@ class SlackIngressRoutingTest {
                     IncomingMessageType.ASSISTANT_MESSAGE,
                     IncomingMessageType.ASSISTANT_MESSAGE,
                 ),
-                slack.enqueued.map { it.message.type },
+                slack.enqueued.map { it.event.message.type },
             )
-            assertEquals(listOf("F_DM"), slack.enqueued.last().message.files.map { it.id })
+            assertEquals(listOf("F_DM"), slack.enqueued.last().event.message.files.map { it.id })
         }
     }
 
@@ -868,6 +871,93 @@ class SlackIngressRoutingTest {
                     listOf(listOf("1700000041.000"), listOf("1700000045.000")),
                     slack.dispatched.map { it.messages.map { msg -> msg.id } },
                 )
+            }
+    }
+
+    @Test
+    fun `native Stop after unsubscribe stops the same thread and discards its pending input`() {
+        val channel = "C500"
+        val root = "1700000040.000"
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val coordinator = slackTurnCoordinator { _, _, _, steering ->
+            started.complete(Unit)
+            finish.await()
+            check(steering.stopRequested())
+            TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
+        }
+        SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
+                coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
+            }
+            .use { slack ->
+                slack.publishAppMention(channel, root, "<@USIDEKICK> start")
+                await(started)
+                val originalSession = assertNotNull(slack.session("C500:1700000040.000"))
+                slack.publishMessage(
+                    channel,
+                    "1700000041.000",
+                    "queued before Stop",
+                    threadTs = root,
+                )
+                slack.publishAppMention(
+                    channel,
+                    "1700000042.000",
+                    "<@USIDEKICK> unsubscribe",
+                    threadTs = root,
+                )
+                slack.awaitFifo()
+
+                val ack = slack.publishStop(channel, root, "1700000043.000")
+                slack.awaitFifo()
+                finish.complete(Unit)
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertEquals(emptySet(), slack.subscribedUids(channel, root))
+                assertEquals(originalSession, slack.session("C500:1700000040.000"))
+                assertEquals(listOf(root, "1700000041.000"), slack.enqueuedMessageIds)
+                assertEquals(listOf(root), slack.dispatched.single().messages.map { it.id })
+                assertEquals(
+                    listOf("Unsubscribed. Mention me to resume", "🫡 Stop received. Tools down."),
+                    slack.replies,
+                )
+                assertEquals(listOf(root, root), slack.slack.replies.map { it.threadTs })
+                val store = FilesystemConversationStateStore(agentConfig(), ChatPlatform.SLACK)
+                val messages = store.load(ConversationId(channel, root)).messages
+                val input = messages.single { it.role == SessionMessageRole.USER }
+                assertEquals(root to "USER_STOPPED", input.id to input.skippedReason)
+                val confirmation = messages.single { it.role == SessionMessageRole.ASSISTANT }
+                assertEquals("🫡 Stop received. Tools down.", confirmation.text)
+            }
+    }
+
+    @ParameterizedTest(name = "Incomplete Stop target: {0}")
+    @ValueSource(strings = [""""channel":"C500"""", """"thread_ts":"1700000040.000""""])
+    fun `native Stop with an incomplete target ACKs without interrupting the turn`(
+        targetField: String
+    ) {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Boolean>()
+        val allowCheck = CompletableDeferred<Unit>()
+        SlackSubsystemHarness(dir) { _, _, _, inbox ->
+                started.complete(Unit)
+                allowCheck.await()
+                finish.complete(inbox.stopRequested())
+            }
+            .use { slack ->
+                slack.publishAppMention("C500", "1700000040.000", "<@USIDEKICK> start")
+                await(started)
+
+                val ack =
+                    slack.publishRawEvent(
+                        """{"type":"agent_session_stopped",$targetField,"event_ts":"1700000041.000","user":"U_ALICE"}"""
+                    )
+                slack.awaitFifo()
+                allowCheck.complete(Unit)
+                slack.awaitQueueIdle()
+
+                assertEquals(200, ack.statusCode)
+                assertEquals(false, runBlocking { withTimeout(5_000) { finish.await() } })
             }
     }
 

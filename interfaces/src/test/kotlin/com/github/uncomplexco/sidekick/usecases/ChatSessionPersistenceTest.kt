@@ -341,8 +341,9 @@ class ChatSessionPersistenceTest {
         runBlocking {
             val fixture = Fixture(dir, platform)
             fixture.recordLegacyHistory()
+            val project = fixture.recordProject()
             val original =
-                fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
+                fixture.persistence.sessions.insert("channel:thread", project.id, Instant.EPOCH)
             val chat = StubChatAdapter(platform = platform)
             val ingress =
                 fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
@@ -608,7 +609,9 @@ class ChatSessionPersistenceTest {
         runBlocking {
             val fixture = Fixture(dir, platform)
             val chat = threadChat(platform)
-            val original = fixture.persistence.sessions.insert("other:thread", null, Instant.EPOCH)
+            val otherProject = fixture.recordProject("other")
+            val original =
+                fixture.persistence.sessions.insert("other:thread", otherProject.id, Instant.EPOCH)
             fixture.persistence.subscriptions.subscribe(original.uid, fixture.threadSource)
             val ingress = fixture.replyingIngress(chat)
 
@@ -798,7 +801,7 @@ class ChatSessionPersistenceTest {
             }
         val store = FilesystemConversationStateStore(config, platform)
         val persistence = TaskPersistenceFixture(config)
-        val projects = Projects(sqliteProjectsRepository(config), platform)
+        val projects = Projects(persistence.projects, platform)
         val threadSource =
             when (platform) {
                 ChatPlatform.SLACK -> SubscriptionSource("slack:Thread", "channel:thread")
@@ -809,10 +812,11 @@ class ChatSessionPersistenceTest {
 
         fun committedProject() = sqliteProjectsRepository(config).findByUid("channel")
 
-        fun recordProject(): Project {
-            sqliteProjectsRepository(config)
-                .addIfAbsent(Project("channel", platform, "Existing", "channel", Instant.EPOCH))
-            return assertNotNull(committedProject())
+        fun recordProject(channelId: String = "channel"): Project {
+            persistence.projects.addIfAbsent(
+                Project(channelId, platform, "Existing", channelId, Instant.EPOCH)
+            )
+            return assertNotNull(persistence.projects.findByUid(channelId))
         }
 
         fun recordLegacyHistory() {
@@ -930,8 +934,10 @@ class ChatSessionPersistenceTest {
                         persistence.subscriptions,
                         persistence.transactions,
                     ),
-                    projects,
+                    persistence.projects,
                     usersService(),
+                    persistence.sessions,
+                    persistence.inbox,
                 )
             return IngressRunner(usecase.receive, job)
         }
