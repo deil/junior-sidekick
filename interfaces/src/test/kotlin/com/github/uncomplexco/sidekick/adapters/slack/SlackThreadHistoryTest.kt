@@ -5,6 +5,7 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole.ASSISTANT
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole.USER
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
 import com.slack.api.model.BotProfile
 import com.slack.api.model.Message
@@ -56,7 +57,7 @@ class SlackThreadHistoryTest {
         val loaded = CompletableDeferred<List<ChatMessage>>()
         val harness =
             SlackSubsystemHarness(dir) { session, events, chat, _ ->
-                loaded.complete(chat.loadHistory(events.single(), session))
+                loaded.complete(chat.loadHistory(events.single().chatEvent(), session))
             }
         return harness.use {
             it.slack.threadReplies = {

@@ -146,7 +146,7 @@ class TurnParticipationTest {
         recordedTurn(config, ConversationId("C123", "thread1"), messages.first()).let { turn ->
             turn.copy(
                 context = turn.context.copy(lastMessageId = messages.last().id),
-                messages =
+                input =
                     messages.map {
                         SessionMessage(
                             it.id,
@@ -242,7 +242,7 @@ class TurnParticipationTest {
                     sessionFiles = emptyList(),
                     aiModelProfile = AiModelProfile.NORMAL,
                 ),
-            messages =
+            input =
                 listOf(
                     SessionMessage(
                         id = message.id,

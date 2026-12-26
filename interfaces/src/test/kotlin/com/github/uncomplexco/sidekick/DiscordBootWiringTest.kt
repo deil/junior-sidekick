@@ -1,13 +1,14 @@
 package com.github.uncomplexco.sidekick
 
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordIngress
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordJdaTestGateway
 import com.github.uncomplexco.sidekick.adapters.discord.DiscordSentMessage
 import com.github.uncomplexco.sidekick.adapters.discord.toIncomingMessage
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
-import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
-import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
+import com.github.uncomplexco.sidekick.application.agent.KoogConfig
+import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
@@ -15,8 +16,6 @@ import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.ConversationStateStore
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.github.uncomplexco.sidekick.application.stats.AgentStats
-import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import java.nio.file.Path
 import java.time.Instant
@@ -33,6 +32,7 @@ import net.dv8tion.jda.api.hooks.EventListener
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.ArgumentMatchers.isA
+import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.verify
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
@@ -44,6 +44,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.bean.override.convention.TestBean
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 
 @SpringBootTest(
     classes = [DiscordBootTestApplication::class],
@@ -52,7 +53,7 @@ import org.springframework.test.context.bean.override.convention.TestBean
 class DiscordBootWiringTest {
     @TestBean lateinit var gateway: JDA
     @TestBean lateinit var sidekickCoroutineScope: SidekickCoroutineScope
-    @TestBean lateinit var agentTurnExecutor: AgentTurnExecutor
+    @MockitoSpyBean lateinit var koog: KoogConfig
     @Autowired lateinit var agent: AgentConfig
     @Autowired lateinit var adapters: List<ChatPlatformAdapter>
     @Autowired private lateinit var ingress: DiscordIngress
@@ -81,11 +82,14 @@ class DiscordBootWiringTest {
             DiscordSentMessage("201", 1_000)
         }
         val session = ConversationId("100", "200")
+        val model = QueuedPromptExecutor(Message.Assistant("Spring reply", ResponseMetaInfo.Empty))
+        doReturn(model).`when`(koog).createOpenRouterExecutor()
 
         ingress.receive(discord.guildMention("200", parent).toIncomingMessage())
         joinInbox()
 
         assertEquals("Spring reply", sent.single().lineSequence().first())
+        assertEquals(1, model.prompts.size)
         assertEquals(listOf("200", "201"), store.load(session).messages.map { it.id })
         assertEquals(emptyList(), pendingInput(session.lockKey()))
     }
@@ -162,14 +166,6 @@ class DiscordBootWiringTest {
         @JvmStatic fun gateway(): JDA = discord.jda
 
         @JvmStatic fun sidekickCoroutineScope() = SidekickCoroutineScope(CoroutineScope(inboxJob))
-
-        @JvmStatic
-        fun agentTurnExecutor() = AgentTurnExecutor { _, _, _, _ ->
-            TurnExecutionResult.Completed(
-                AgentResponse("Spring reply"),
-                AgentStats("normal", AgentUsageStats()),
-            )
-        }
 
         @JvmStatic
         @DynamicPropertySource

@@ -3,8 +3,8 @@ package com.github.uncomplexco.sidekick.adapters.discord
 import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.agent.AgentSteering
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChannelKind
@@ -567,8 +567,8 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _, _ ->
-                            assertEquals("hello", turn.messages.single().text)
+                        AgentTurnExecutor { turn, _, _ ->
+                            assertEquals("hello", turn.input.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("hello from Sidekick"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -662,8 +662,8 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _, _ ->
-                            assertEquals("hello <@999>", turn.messages.single().text)
+                        AgentTurnExecutor { turn, _, _ ->
+                            assertEquals("hello <@999>", turn.input.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild reply"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -740,7 +740,7 @@ class DiscordAdapterTest {
             val allowDrain = CompletableDeferred<Unit>()
             val seenTurns = mutableListOf<List<String>>()
             val turns =
-                listOf<suspend (RecordedTurn, AgentSteering) -> RecordedTurn>(
+                listOf<suspend (RecordedTurn, AgentInbox) -> RecordedTurn>(
                         { _, steer ->
                             turn1Started.complete(Unit)
                             allowDrain.await()
@@ -770,8 +770,8 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _, steer ->
-                            seenTurns += turns.next()(turn, steer).messages.map { it.id }
+                        AgentTurnExecutor { turn, _, steer ->
+                            seenTurns += turns.next()(turn, steer).input.map { it.id }
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild answer"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -881,7 +881,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { _, _, _, _ ->
+                        AgentTurnExecutor { _, _, _ ->
                             TurnExecutionResult.Completed(
                                 AgentResponse("dm answer"),
                                 AgentStats("normal", AgentUsageStats()),

@@ -7,8 +7,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
@@ -86,19 +85,13 @@ class SidekickAgentIdentityTest {
                 mock(ChatHistoryProvider::class.java),
                 TurnCheckpointPersistence(store),
                 WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
+                context = turn.context,
+                inbox = { null },
+                output = mock(OutputChannel::class.java),
             )
 
         // Act
-        val failure =
-            assertFailsWith<IllegalStateException> {
-                agent.execute(
-                    turn,
-                    mock(ChatPlatformAdapter::class.java),
-                    mock(ChatTurn::class.java),
-                ) {
-                    null
-                }
-            }
+        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
 
         // Assert
         assertSame(unavailable, failure)

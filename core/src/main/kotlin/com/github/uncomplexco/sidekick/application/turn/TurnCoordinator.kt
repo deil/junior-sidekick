@@ -1,18 +1,16 @@
 package com.github.uncomplexco.sidekick.application.turn
 
-import com.github.uncomplexco.sidekick.application.agent.AgentSteering
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.sourceScope
 import com.github.uncomplexco.sidekick.application.context.ProjectConfigurationException
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
@@ -25,9 +23,12 @@ import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRo
 import com.github.uncomplexco.sidekick.application.core.Automation
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.utils.Loggers
+import com.github.uncomplexco.sidekick.ports.InboxItem
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import org.springframework.stereotype.Component
 
 @Component
@@ -37,11 +38,13 @@ class TurnCoordinator(
     private val agent: AgentTurnExecutor,
     private val skills: SkillsCatalog,
 ) {
-    suspend fun run(trigger: TurnTrigger, inbox: SteeringInbox? = null) {
-        val chatTurn =
+    suspend fun run(trigger: TurnTrigger, inbox: Inbox? = null) {
+        val events =
+            if (trigger is TurnTrigger.Incoming) trigger.events.mapNotNull(::decodeChatMessage)
+            else emptyList()
+        val output =
             when (trigger) {
-                is TurnTrigger.Incoming ->
-                    trigger.chat.openTurn(trigger.events.firstOrNull() ?: return)
+                is TurnTrigger.Incoming -> trigger.chat.openTurn(events.firstOrNull() ?: return)
                 is TurnTrigger.Automated -> trigger.chat.openTurn(trigger.destination)
             }
         try {
@@ -49,31 +52,43 @@ class TurnCoordinator(
                 is TurnTrigger.Incoming ->
                     runIncoming(
                         trigger.conversationId,
-                        trigger.events,
-                        trigger.chat,
-                        chatTurn,
+                        events,
+                        output,
                         inbox,
                     )
-                is TurnTrigger.Automated -> runAutomation(trigger, chatTurn)
+                is TurnTrigger.Automated -> runAutomation(trigger, output)
             }
         } catch (error: ProjectConfigurationException) {
             log.warn("Turn rejected: {}", error.message, error)
-            chatTurn.delivery.deliverRuntimeFailure(error)
+            output.delivery.deliverRuntimeFailure(error)
+        }
+    }
+
+    private fun decodeChatMessage(item: InboxItem): ChatMessageEvent? {
+        if (item.type != ChatMessageEvent.INBOX_TYPE) {
+            log.warn("Skipping unsupported inbox item id={} type={}", item.id, item.type)
+            return null
+        }
+
+        return try {
+            Json.decodeFromJsonElement(ChatMessageEvent.serializer(), item.payload)
+        } catch (_: SerializationException) {
+            log.warn("Skipping malformed inbox item id={} type={}", item.id, item.type)
+            null
         }
     }
 
     private suspend fun runIncoming(
         conversationId: ConversationId,
         events: List<ChatMessageEvent>,
-        chat: ChatPlatformAdapter,
-        chatTurn: ChatTurn,
-        inbox: SteeringInbox?,
+        output: OutputChannel,
+        inbox: Inbox?,
     ) {
-        val (delivery, lifecycle) = chatTurn
+        val (delivery, lifecycle) = output
         val stopped =
             try {
                 lifecycle.begin()
-                processIncoming(conversationId, events, chat, chatTurn, inbox)
+                processIncoming(conversationId, events, output, inbox)
             } finally {
                 lifecycle.end()
             }
@@ -96,11 +111,11 @@ class TurnCoordinator(
         )
     }
 
-    private suspend fun runAutomation(trigger: TurnTrigger.Automated, chatTurn: ChatTurn) {
+    private suspend fun runAutomation(trigger: TurnTrigger.Automated, output: OutputChannel) {
         val turnStartedAt = TimeSource.Monotonic.markNow()
 
         try {
-            chatTurn.lifecycle.begin()
+            output.lifecycle.begin()
             val project = sessions.resolveProjectContext(trigger.conversationId)
             val currentMessage = automationMessage(trigger.automation, trigger.startedAtMs)
             val turn =
@@ -113,31 +128,30 @@ class TurnCoordinator(
                     project = project,
                     headless = true,
                 )
-            executeAgentTurn(trigger.conversationId, turn, trigger.chat, chatTurn, turnStartedAt)
+            executeAgentTurn(trigger.conversationId, turn, output, turnStartedAt)
         } finally {
-            chatTurn.lifecycle.end()
+            output.lifecycle.end()
         }
     }
 
     private suspend fun processIncoming(
         conversationId: ConversationId,
         events: List<ChatMessageEvent>,
-        chat: ChatPlatformAdapter,
-        chatTurn: ChatTurn,
-        inbox: SteeringInbox?,
+        output: OutputChannel,
+        inbox: Inbox?,
     ): Boolean {
         val turnStartedAt = TimeSource.Monotonic.markNow()
         val first = events.first()
         val messages = events.map { it.message }
+        val adapter = checkNotNull(output.adapter)
         val project = sessions.resolveProjectContext(conversationId)
-        val (currentMessages, attachedFiles) = prepareMessages(messages, chat, conversationId)
+        val (currentMessages, attachedFiles) = prepareMessages(messages, output, conversationId)
 
         sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
                 SessionContextCompactor.CompactionHook.PreCompaction ->
-                    chatTurn.lifecycle.progress("Compacting conversation...")
-                SessionContextCompactor.CompactionHook.PostCompaction ->
-                    chatTurn.lifecycle.progress()
+                    output.lifecycle.progress("Compacting conversation...")
+                SessionContextCompactor.CompactionHook.PostCompaction -> output.lifecycle.progress()
             }
         }
 
@@ -145,11 +159,11 @@ class TurnCoordinator(
             sessions.recordIncomingMessages(
                 conversationId = conversationId,
                 seedHistory = shouldSeedHistory(first, messages),
-                historyLoader = { chat.loadHistory(first, it) },
+                historyLoader = { adapter.loadHistory(first, it) },
                 messages = currentMessages,
                 files = attachedFiles,
                 project = project,
-                chatSource = first.sourceScope(chat.platform),
+                chatSource = first.sourceScope(adapter.platform),
             )
         val participationDecision =
             participation.decide(
@@ -161,7 +175,7 @@ class TurnCoordinator(
 
         return when (participationDecision) {
             is TurnParticipationDecision.Respond ->
-                respondToIncoming(events, turn, chat, chatTurn, turnStartedAt, inbox)
+                respondToIncoming(events, turn, output, turnStartedAt, inbox)
 
             is TurnParticipationDecision.Skip -> {
                 log.debug(
@@ -193,57 +207,27 @@ class TurnCoordinator(
     private suspend fun respondToIncoming(
         events: List<ChatMessageEvent>,
         turn: RecordedTurn,
-        chat: ChatPlatformAdapter,
-        chatTurn: ChatTurn,
+        output: OutputChannel,
         turnStartedAt: TimeMark,
-        inbox: SteeringInbox?,
+        inbox: Inbox?,
     ): Boolean {
-        val lifecycle = chatTurn.lifecycle
+        val lifecycle = output.lifecycle
         val respondingInputs = events.toMutableList()
         lifecycle.markProcessing(events.first())
         lifecycle.progress()
         for (index in 1 until events.size) {
             lifecycle.markProcessing(events[index])
         }
-        var stopObserved = false
-
         try {
             val outcome =
                 executeAgentTurn(
                     turn.context.conversation.conversationId,
                     turn,
-                    chat,
-                    chatTurn,
+                    output,
                     turnStartedAt,
-                    stopRequested = { stopObserved || inbox?.stopRequested() == true },
-                ) { currentTurn ->
-                    val input = inbox?.drain() ?: SteeringInput.Messages(emptyList())
-                    if (input == SteeringInput.StopRequested) {
-                        stopObserved = true
-                        return@executeAgentTurn null
-                    }
-                    input as SteeringInput.Messages
-                    val pending = input.events
-                    if (pending.isEmpty()) null
-                    else {
-                        val (recorded, files) =
-                            prepareMessages(
-                                pending.map { it.message },
-                                chat,
-                                turn.context.conversation.conversationId,
-                            )
-                        val updated = sessions.appendIncomingMessages(currentTurn, recorded, files)
-                        respondingInputs += pending
-                        pending.forEach { lifecycle.markProcessing(it) }
-                        log.info(
-                            "{} steered turn={} messages={}",
-                            turn.context.conversation.conversationId.lockKey(),
-                            turn.context.turnId,
-                            pending.map { it.message.id },
-                        )
-                        updated
-                    }
-                }
+                    inbox,
+                    respondingInputs,
+                )
             if (outcome == TurnOutcome.COMPLETED) {
                 respondingInputs.forEach { lifecycle.markCompleted(it) }
             } else {
@@ -262,27 +246,39 @@ class TurnCoordinator(
     private suspend fun executeAgentTurn(
         conversationId: ConversationId,
         turn: RecordedTurn,
-        chat: ChatPlatformAdapter,
-        chatTurn: ChatTurn,
+        output: OutputChannel,
         turnStartedAt: TimeMark,
-        stopRequested: () -> Boolean = { false },
-        steer: suspend (RecordedTurn) -> RecordedTurn? = { null },
+        inbox: Inbox? = null,
+        respondingInputs: MutableList<ChatMessageEvent> = mutableListOf(),
     ): TurnOutcome {
         var currentTurn = turn
-        val shouldStop = stopRequested
+        val sessionUid = conversationId.lockKey()
+        val agentInbox =
+            object : AgentInbox {
+                override fun stopRequested(): Boolean = inbox?.stopRequested(sessionUid) == true
+
+                override suspend fun drain(): RecordedTurn? {
+                    val pending = inbox?.drain(sessionUid).orEmpty().mapNotNull(::decodeChatMessage)
+                    if (pending.isEmpty()) return null
+
+                    val (recorded, files) =
+                        prepareMessages(pending.map { it.message }, output, conversationId)
+                    currentTurn = sessions.appendIncomingMessages(currentTurn, recorded, files)
+                    respondingInputs += pending
+                    pending.forEach { output.lifecycle.markProcessing(it) }
+                    log.info(
+                        "{} steered turn={} messages={}",
+                        sessionUid,
+                        turn.context.turnId,
+                        pending.map { it.message.id },
+                    )
+                    return currentTurn
+                }
+            }
+
         val agentResult =
             try {
-                agent.execute(
-                    turn,
-                    chat,
-                    chatTurn,
-                    object : AgentSteering {
-                        override fun stopRequested(): Boolean = shouldStop()
-
-                        override suspend fun drain(): RecordedTurn? =
-                            steer(currentTurn)?.also { currentTurn = it }
-                    },
-                )
+                agent.execute(turn, output, agentInbox)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -295,10 +291,10 @@ class TurnCoordinator(
                 )
                 sessions.markMessagesSkipped(
                     conversationId = conversationId,
-                    messageIds = currentTurn.messages.map { it.id },
+                    messageIds = currentTurn.input.map { it.id },
                     reason = AGENT_FAILURE_REASON,
                 )
-                runCatching { chatTurn.delivery.deliverRuntimeFailure(error) }
+                runCatching { output.delivery.deliverRuntimeFailure(error) }
                 return TurnOutcome.FAILED
             }
 
@@ -307,7 +303,7 @@ class TurnCoordinator(
                 log.info("{} turn={} stopped", conversationId.lockKey(), turn.context.turnId)
                 sessions.markMessagesSkipped(
                     conversationId,
-                    currentTurn.messages.map { it.id },
+                    currentTurn.input.map { it.id },
                     USER_STOPPED_REASON,
                     inputTokensConsumed = agentResult.stats.usage.inputTokenCount,
                     outputTokensConsumed = agentResult.stats.usage.outputTokenCount,
@@ -318,7 +314,7 @@ class TurnCoordinator(
                 deliverCompletedTurn(
                     conversationId,
                     currentTurn,
-                    chatTurn.delivery,
+                    output.delivery,
                     turnStartedAt,
                     agentResult,
                 )
@@ -358,7 +354,7 @@ class TurnCoordinator(
             text = agentReply.text,
             replyId = replyMessageId.messageId,
             createdAtMs = replyMessageId.timestamp,
-            originalMessageIds = turn.messages.map { it.id },
+            originalMessageIds = turn.input.map { it.id },
             inputTokensConsumed = agentResult.stats.usage.inputTokenCount,
             outputTokensConsumed = agentResult.stats.usage.outputTokenCount,
         )
@@ -366,12 +362,13 @@ class TurnCoordinator(
 
     private suspend fun prepareMessages(
         messages: List<IncomingMessage>,
-        chat: ChatPlatformAdapter,
+        output: OutputChannel,
         conversationId: ConversationId,
     ): Pair<List<SessionMessage>, List<IncomingChatFile>> {
+        val adapter = checkNotNull(output.adapter)
         val attachedFiles = mutableListOf<IncomingChatFile>()
         val recorded = messages.map { message ->
-            val files = chat.ingestFiles(conversationId, message.files.take(MAX_INCOMING_FILES))
+            val files = adapter.ingestFiles(conversationId, message.files.take(MAX_INCOMING_FILES))
             attachedFiles += files
             SessionMessage(
                 id = message.id,

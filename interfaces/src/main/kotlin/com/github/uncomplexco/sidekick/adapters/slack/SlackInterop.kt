@@ -11,9 +11,9 @@ import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
@@ -178,12 +178,12 @@ internal class SlackPlatformService(
     val lookups = slackLookups.forClient { client }
     override val slackApiClient: SlackApiClient = lookups
 
-    override fun openTurn(event: ChatMessageEvent): ChatTurn =
+    override fun openTurn(event: ChatMessageEvent): OutputChannel =
         openTurn(ChatDestination.Thread(event.channelId, event.threadId ?: event.message.id))
 
-    override fun openTurn(destination: ChatDestination): ChatTurn {
+    override fun openTurn(destination: ChatDestination): OutputChannel {
         val output = SlackTurnOutput(this, destination)
-        return ChatTurn(delivery = output, lifecycle = output)
+        return OutputChannel(delivery = output, lifecycle = output, adapter = this)
     }
 
     suspend fun messageAuthor(userId: String): MessageAuthor = toMessageAuthor(userId, lookups)

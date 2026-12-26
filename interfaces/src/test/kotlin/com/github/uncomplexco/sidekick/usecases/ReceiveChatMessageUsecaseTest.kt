@@ -12,6 +12,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
@@ -35,6 +36,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecision
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationReason
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
+import com.github.uncomplexco.sidekick.testing.ChatAdmissionFixture
 import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
@@ -46,7 +48,6 @@ import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
@@ -72,21 +73,21 @@ class ReceiveChatMessageUsecaseTest {
             val seenBatches = mutableListOf<List<String>>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, _, steer ->
+                        AgentTurnExecutor { _, _, steer ->
                             turnStarted.complete(Unit)
                             allowFinish.await()
-                            seenBatches += checkNotNull(steer.drain()).messages.map { it.id }
+                            seenBatches += checkNotNull(steer.drain()).input.map { it.id }
                             completed("Answer")
                         },
-                        AgentTurnExecutor { turn, _, _, _ ->
-                            seenBatches += turn.messages.map { it.id }
+                        AgentTurnExecutor { turn, _, _ ->
+                            seenBatches += turn.input.map { it.id }
                             completed("Answer")
                         },
                     )
                     .iterator()
             val harness =
-                Harness(dir) { turn, chat, chatTurn, steer ->
-                    turns.next().execute(turn, chat, chatTurn, steer)
+                TurnHarness(dir) { turn, output, steer ->
+                    turns.next().execute(turn, output, steer)
                 }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -193,31 +194,32 @@ class ReceiveChatMessageUsecaseTest {
         }
 
     @Test
-    fun `explicit mention unsubscribe acknowledges without link and avoids project user or history writes`() =
+    fun `explicit mention unsubscribe without a link acknowledges without creating a session project or user`() =
         runBlocking {
             // Arrange
-            val harness = Harness(dir) { _, _, _, _ -> error("Agent must not run") }
-            val chat = harness.chat
+            val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
+            val harness = ChatAdmissionFixture(chat)
 
             // Act
             val result =
-                harness.usecase.execute(
+                harness.runAndWait(
                     ReceiveChatMessageUsecase.Command(
                         ChatConversationId("C123"),
                         message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
                         chat,
                     )
                 )
-            harness.joinTurns()
 
             // Assert
             assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+            assertTrue(harness.dispatched.isEmpty())
             assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
             assertEquals(emptyList(), chat.lifecycleEvents)
             assertEquals(emptyList(), chat.requestedProjects)
             assertEquals(emptyList(), chat.requestedUsers)
-            assertEquals(null, harness.projectsRepo.findByUid("C123"))
-            assertFalse(harness.store.exists(ConversationId("C123", "m1")))
+            assertNull(harness.projectsRepo.findByUid("C123"))
+            assertNull(harness.users.findByChatId("U123"))
+            assertNull(harness.chatSessions.sessions.findByUid("C123:m1"))
         }
 
     @ParameterizedTest(name = "passive subscribed text stays ordinary: {0}")
@@ -226,35 +228,21 @@ class ReceiveChatMessageUsecaseTest {
         text: String
     ) = runBlocking {
         // Arrange
-        val harness = Harness(dir)
+        val harness = ChatAdmissionFixture()
         val thread = ChatConversationId("C123", "thread")
         val conversation = ConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
         harness.subscribe(thread)
-        harness.store.save(
-            conversation,
-            harness.store.load(conversation).also {
-                it.messages +=
-                    SessionMessage(
-                        "prev",
-                        SessionMessageRole.ASSISTANT,
-                        text = "Prior reply",
-                        createdAtMs = 0,
-                    )
-            },
-        )
         val chat = harness.chat
+        val command =
+            ReceiveChatMessageUsecase.Command(
+                thread,
+                message("m1", text, IncomingMessageType.PASSIVE_MESSAGE),
+                chat,
+            )
 
         // Act
-        val result =
-            harness.usecase.execute(
-                ReceiveChatMessageUsecase.Command(
-                    thread,
-                    message("m1", text, IncomingMessageType.PASSIVE_MESSAGE),
-                    chat,
-                )
-            )
-        harness.joinTurns()
+        val result = harness.runAndWait(command)
 
         // Assert
         assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(conversation), result)
@@ -262,7 +250,8 @@ class ReceiveChatMessageUsecaseTest {
             setOf(conversation.lockKey()),
             harness.chatSessions.subscriptions.findSessionUids(source),
         )
-        assertEquals(listOf("Answer"), chat.replies)
+        assertEquals(listOf(conversation to command.event), harness.dispatched)
+        assertTrue(chat.replies.isEmpty())
     }
 
     @Test
@@ -274,21 +263,21 @@ class ReceiveChatMessageUsecaseTest {
             val seenIds = mutableListOf<List<String>>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, _, steer ->
+                        AgentTurnExecutor { _, _, steer ->
                             turnStarted.complete(Unit)
                             allowDrain.await()
-                            seenIds += checkNotNull(steer.drain()).messages.map { it.id }
+                            seenIds += checkNotNull(steer.drain()).input.map { it.id }
                             completed("Answer")
                         },
-                        AgentTurnExecutor { turn, _, _, _ ->
-                            seenIds += turn.messages.map { it.id }
+                        AgentTurnExecutor { turn, _, _ ->
+                            seenIds += turn.input.map { it.id }
                             completed("Answer")
                         },
                     )
                     .iterator()
             val harness =
-                Harness(dir) { turn, chat, chatTurn, steer ->
-                    turns.next().execute(turn, chat, chatTurn, steer)
+                TurnHarness(dir) { turn, output, steer ->
+                    turns.next().execute(turn, output, steer)
                 }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -356,22 +345,20 @@ class ReceiveChatMessageUsecaseTest {
                 StubChatAdapter(
                     channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
                 )
-            val harness = Harness(dir, chat)
+            val harness = ChatAdmissionFixture(chat)
+            val command =
+                ReceiveChatMessageUsecase.Command(
+                    dm,
+                    message(
+                        "m1",
+                        "stop replying to customers",
+                        IncomingMessageType.ASSISTANT_MESSAGE,
+                    ),
+                    chat,
+                )
 
             // Act
-            val result =
-                harness.usecase.execute(
-                    ReceiveChatMessageUsecase.Command(
-                        dm,
-                        message(
-                            "m1",
-                            "stop replying to customers",
-                            IncomingMessageType.ASSISTANT_MESSAGE,
-                        ),
-                        chat,
-                    )
-                )
-            harness.joinTurns()
+            val result = harness.runAndWait(command)
 
             // Assert
             assertEquals(
@@ -382,7 +369,8 @@ class ReceiveChatMessageUsecaseTest {
                 setOf("D123:m1"),
                 harness.chatSessions.subscriptions.findSessionUids(source),
             )
-            assertEquals(listOf("Answer"), chat.replies)
+            assertEquals(listOf(ConversationId("D123", "m1") to command.event), harness.dispatched)
+            assertTrue(chat.replies.isEmpty())
         }
 
     @Test
@@ -397,7 +385,7 @@ class ReceiveChatMessageUsecaseTest {
             val finishSecond = CompletableDeferred<Unit>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, _, steering ->
+                        AgentTurnExecutor { _, _, steering ->
                             started.complete(Unit)
                             allowDrain.await()
                             steering.drain()
@@ -405,7 +393,7 @@ class ReceiveChatMessageUsecaseTest {
                             finishFirst.await()
                             completed("First answer")
                         },
-                        AgentTurnExecutor { _, _, _, _ ->
+                        AgentTurnExecutor { _, _, _ ->
                             secondStarted.complete(Unit)
                             finishSecond.await()
                             completed("Next answer")
@@ -420,8 +408,8 @@ class ReceiveChatMessageUsecaseTest {
                     channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
                 )
             val harness =
-                Harness(dir, chat) { turn, adapter, chatTurn, steer ->
-                    turns.next().execute(turn, adapter, chatTurn, steer)
+                TurnHarness(dir, chat) { turn, output, steer ->
+                    turns.next().execute(turn, output, steer)
                 }
 
             suspend fun receive(
@@ -506,7 +494,7 @@ class ReceiveChatMessageUsecaseTest {
     fun `explicit non-leading mention with unsubscribe text removes link and acknowledges`() =
         runBlocking {
             // Arrange
-            val harness = Harness(dir) { _, _, _, _ -> error("Agent must not run") }
+            val harness = ChatAdmissionFixture()
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
             harness.subscribe(thread)
@@ -514,7 +502,7 @@ class ReceiveChatMessageUsecaseTest {
 
             // Act
             val result =
-                harness.usecase.execute(
+                harness.runAndWait(
                     ReceiveChatMessageUsecase.Command(
                         thread,
                         message(
@@ -525,30 +513,30 @@ class ReceiveChatMessageUsecaseTest {
                         chat,
                     )
                 )
-            harness.joinTurns()
 
             // Assert
             assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+            assertTrue(harness.dispatched.isEmpty())
             assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
             assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
         }
 
     @Test
     fun `passive channel root is ignored silently`() = runBlocking {
-        val harness = Harness(dir) { _, _, _, _ -> error("Agent must not run") }
+        val harness = ChatAdmissionFixture()
         val chat = harness.chat
 
         val result =
-            harness.usecase.execute(
+            harness.runAndWait(
                 ReceiveChatMessageUsecase.Command(
                     ChatConversationId("C123"),
                     message("m1", "chatter", IncomingMessageType.PASSIVE_MESSAGE),
                     chat,
                 )
             )
-        harness.joinTurns()
 
         assertEquals(ReceiveChatMessageUsecase.Result.Ignored, result)
+        assertTrue(harness.dispatched.isEmpty())
         assertEquals(emptyList(), chat.replies)
         assertEquals(emptyList(), chat.lifecycleEvents)
         assertEquals(emptyList(), chat.requestedProjects)
@@ -558,22 +546,22 @@ class ReceiveChatMessageUsecaseTest {
     @Test
     fun `unsubscribed passive unsubscribe command is ignored silently`() = runBlocking {
         // Arrange
-        val harness = Harness(dir) { _, _, _, _ -> error("Agent must not run") }
+        val harness = ChatAdmissionFixture()
         val chat = harness.chat
 
         // Act
         val result =
-            harness.usecase.execute(
+            harness.runAndWait(
                 ReceiveChatMessageUsecase.Command(
                     ChatConversationId("C123", "thread"),
                     message("m1", "unsubscribe", IncomingMessageType.PASSIVE_MESSAGE),
                     chat,
                 )
             )
-        harness.joinTurns()
 
         // Assert
         assertEquals(ReceiveChatMessageUsecase.Result.Ignored, result)
+        assertTrue(harness.dispatched.isEmpty())
         assertEquals(emptyList(), chat.replies)
         assertEquals(emptyList(), chat.lifecycleEvents)
         assertEquals(emptyList(), chat.requestedProjects)
@@ -599,7 +587,7 @@ class ReceiveChatMessageUsecaseTest {
     fun `preserves existing unsubscribe regex patterns on subscribed threads`(phrase: String) =
         runBlocking {
             // Arrange
-            val harness = Harness(dir)
+            val harness = ChatAdmissionFixture()
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
             harness.subscribe(thread)
@@ -607,17 +595,17 @@ class ReceiveChatMessageUsecaseTest {
 
             // Act
             val result =
-                harness.usecase.execute(
+                harness.runAndWait(
                     ReceiveChatMessageUsecase.Command(
                         thread,
                         message("m1", "<@UBOT> $phrase", IncomingMessageType.EXPLICIT_MENTION),
                         chat,
                     )
                 )
-            harness.joinTurns()
 
             // Assert
             assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+            assertTrue(harness.dispatched.isEmpty())
             assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
             assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
         }
@@ -633,7 +621,7 @@ class ReceiveChatMessageUsecaseTest {
                     channelLookup = { error("Existing project was looked up") },
                 )
             val harness =
-                Harness(dir, chat) { turn, _, _, _ ->
+                TurnHarness(dir, chat) { turn, _, _ ->
                     seenChannels +=
                         turn.context.conversation.conversationId to
                             turn.context.chatSource?.channelId
@@ -692,7 +680,7 @@ class ReceiveChatMessageUsecaseTest {
     fun `Discord source metadata cannot register a missing project under a different channel`() =
         runBlocking {
             val chat = StubChatAdapter(platform = ChatPlatform.DISCORD, channels = emptyMap())
-            val harness = Harness(dir, chat) { _, _, _, _ -> error("Agent must not run") }
+            val harness = ChatAdmissionFixture(chat)
             val target = ConversationId("target-channel", "original-thread")
             val source = SubscriptionSource("discord:Thread", "source-thread")
             val sourceProjectId = harness.recordProject("source-channel")
@@ -700,7 +688,7 @@ class ReceiveChatMessageUsecaseTest {
             harness.chatSessions.subscriptions.subscribe(target.lockKey(), source)
 
             val result =
-                harness.usecase.execute(
+                harness.runAndWait(
                     ReceiveChatMessageUsecase.Command(
                         ChatConversationId("source-channel", "source-thread", ChatPlatform.DISCORD),
                         message("m1", "follow up", IncomingMessageType.PASSIVE_MESSAGE),
@@ -708,9 +696,9 @@ class ReceiveChatMessageUsecaseTest {
                         ChatChannelDetails(ChannelVisibility.PRIVATE, name = "Source"),
                     )
                 )
-            harness.joinTurns()
 
             assertEquals(ReceiveChatMessageUsecase.Result.ProjectDiscoveryFailed, result)
+            assertTrue(harness.dispatched.isEmpty())
             assertEquals(listOf("target-channel"), chat.requestedProjects)
             assertNull(harness.projectsRepo.findByUid("target-channel"))
             assertEquals(
@@ -732,8 +720,15 @@ class ReceiveChatMessageUsecaseTest {
                             "D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE),
                         )
                 )
-            val harness = Harness(dir, chat)
-            harness.subscribe(ChatConversationId("C123", "passive-thread"))
+            val harness = TurnHarness(dir, chat)
+            harness.projectsRepo.addIfAbsent(
+                Project("C123", chat.platform, "C123", "C123", Instant.EPOCH)
+            )
+            val projectId = requireNotNull(harness.projectsRepo.findByUid("C123")?.id)
+            harness.chatSessions.chatSubscriptions.subscribe(
+                ChatConversationId("C123", "passive-thread"),
+                projectId,
+            )
 
             // Act
             harness.usecase.execute(
@@ -781,19 +776,20 @@ class ReceiveChatMessageUsecaseTest {
         // Arrange
         val turnStarted = CompletableDeferred<Unit>()
         val finishStopped = CompletableDeferred<Unit>()
-        val harness =
-            Harness(dir) { turn, _, _, steer ->
-                if (turn.messages.first().id == "m1") {
-                    turnStarted.complete(Unit)
-                    finishStopped.await()
-                    if (steer.stopRequested()) {
+        val turns =
+            listOf(
+                    AgentTurnExecutor { _, _, steer ->
+                        turnStarted.complete(Unit)
+                        finishStopped.await()
+                        check(steer.stopRequested())
                         TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
-                    } else {
-                        completed("Unexpected")
-                    }
-                } else {
-                    completed("After stop")
-                }
+                    },
+                    AgentTurnExecutor { _, _, _ -> completed("After stop") },
+                )
+                .iterator()
+        val harness =
+            TurnHarness(dir) { turn, output, steer ->
+                turns.next().execute(turn, output, steer)
             }
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -841,7 +837,7 @@ class ReceiveChatMessageUsecaseTest {
         val turnStarted = CompletableDeferred<Unit>()
         val finishStopped = CompletableDeferred<Unit>()
         val harness =
-            Harness(dir) { _, _, _, steer ->
+            TurnHarness(dir) { _, _, steer ->
                 turnStarted.complete(Unit)
                 finishStopped.await()
                 check(steer.stopRequested())
@@ -881,7 +877,7 @@ class ReceiveChatMessageUsecaseTest {
     @Test
     fun `unsubscribe removes link and completes when ack delivery fails`() = runBlocking {
         // Arrange
-        val harness = Harness(dir)
+        val harness = ChatAdmissionFixture()
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
         harness.subscribe(thread)
@@ -890,7 +886,8 @@ class ReceiveChatMessageUsecaseTest {
         val failingAckChat =
             object : ChatPlatformAdapter by base {
                 override fun openTurn(event: ChatMessageEvent) =
-                    base.turn.copy(
+                    base.output.copy(
+                        adapter = this,
                         delivery =
                             object : ResponseDelivery {
                                 override suspend fun deliver(
@@ -900,13 +897,13 @@ class ReceiveChatMessageUsecaseTest {
                                     attemptedReplies += response.text
                                     error("Slack unreachable")
                                 }
-                            }
+                            },
                     )
             }
 
         // Act
         val result =
-            harness.usecase.execute(
+            harness.runAndWait(
                 ReceiveChatMessageUsecase.Command(
                     thread,
                     message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
@@ -916,6 +913,7 @@ class ReceiveChatMessageUsecaseTest {
 
         // Assert
         assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
+        assertTrue(harness.dispatched.isEmpty())
         assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
         assertEquals(listOf("Unsubscribed. Mention me to resume"), attemptedReplies)
     }
@@ -923,7 +921,7 @@ class ReceiveChatMessageUsecaseTest {
     @Test
     fun `unsubscribe propagates cancellation during ack delivery`() = runBlocking {
         // Arrange
-        val harness = Harness(dir)
+        val harness = ChatAdmissionFixture()
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
         harness.subscribe(thread)
@@ -931,14 +929,15 @@ class ReceiveChatMessageUsecaseTest {
         val cancellingAckChat =
             object : ChatPlatformAdapter by base {
                 override fun openTurn(event: ChatMessageEvent) =
-                    base.turn.copy(
+                    base.output.copy(
+                        adapter = this,
                         delivery =
                             object : ResponseDelivery {
                                 override suspend fun deliver(
                                     response: AgentResponse,
                                     metadata: ResponseMetadata,
                                 ): PublishedMessage = throw CancellationException("cancelled ack")
-                            }
+                            },
                     )
             }
 
@@ -952,13 +951,15 @@ class ReceiveChatMessageUsecaseTest {
                 )
             )
         }
+        harness.joinTurns()
+        assertTrue(harness.dispatched.isEmpty())
         assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
     }
 
-    private class Harness(
+    private class TurnHarness(
         dir: Path,
         val chat: StubChatAdapter = StubChatAdapter(),
-        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _, _ -> completed("Answer") },
+        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _ -> completed("Answer") },
     ) {
         private val config =
             AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
@@ -967,6 +968,7 @@ class ReceiveChatMessageUsecaseTest {
         val store = FilesystemConversationStateStore(config, chat.platform)
         val chatSessions = InMemoryChatSessions()
         val projectsRepo = InMemoryProjectsRepository()
+        private val scopeJob = SupervisorJob()
         private val sessions =
             SessionManager(
                 store,
@@ -974,20 +976,16 @@ class ReceiveChatMessageUsecaseTest {
                 SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
                 ProjectContexts(),
             )
-        private val coordinator =
-            TurnCoordinator(
-                sessions,
-                TurnParticipation(
-                    config,
-                    DeterministicParticipationClassifier(),
-                    ParticipationClassifier {
-                        TurnParticipationDecision.Respond(TurnParticipationReason.CLASSIFIER)
-                    },
-                ),
-                agent,
-                StubSkillsCatalog(),
+        private val participation =
+            TurnParticipation(
+                config,
+                DeterministicParticipationClassifier(),
+                ParticipationClassifier {
+                    TurnParticipationDecision.Respond(TurnParticipationReason.CLASSIFIER)
+                },
             )
-        private val scopeJob = SupervisorJob()
+        private val coordinator =
+            TurnCoordinator(sessions, participation, agent, StubSkillsCatalog())
         private val ingress =
             ChatIngressFixture(
                 SidekickCoroutineScope(CoroutineScope(scopeJob)),
@@ -999,19 +997,6 @@ class ReceiveChatMessageUsecaseTest {
             )
         val usecase = ingress.receive
         val inbox = ingress.inbox
-
-        fun recordProject(channel: String): Long {
-            check(
-                projectsRepo.addIfAbsent(
-                    Project(channel, chat.platform, channel, channel, Instant.EPOCH)
-                )
-            )
-            return requireNotNull(projectsRepo.findByUid(channel)?.id)
-        }
-
-        suspend fun subscribe(chatId: ChatConversationId) {
-            chatSessions.chatSubscriptions.subscribe(chatId, recordProject(chatId.channelId))
-        }
 
         suspend fun joinTurns() {
             withTimeout(10_000) { scopeJob.children.toList().forEach { it.join() } }

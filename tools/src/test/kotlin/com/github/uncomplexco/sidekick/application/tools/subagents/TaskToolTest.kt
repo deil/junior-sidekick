@@ -16,8 +16,8 @@ import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
@@ -391,13 +391,13 @@ class TaskToolTest {
         chat: RecordingChatPlatform = RecordingChatPlatform(),
         onUsage: (AgentUsageStats) -> Unit = {},
         bindTools: suspend (TurnContext) -> ToolRegistry = { ToolRegistry.EMPTY },
-        subagentOutput: TurnLifecycle? = chat.turn.lifecycle,
+        subagentOutput: TurnLifecycle? = chat.outputChannel.lifecycle,
     ): TaskTool =
         TaskTool(
             runner = runner,
             taskRecorder = persistence.taskRecorder,
             ctx = turnContext(tempDir),
-            activityReporter = chat.turn.lifecycle,
+            activityReporter = chat.outputChannel.lifecycle,
             availableSubagents = availableSubagents,
             onSubagentCompleted = onUsage,
             bindTools = bindTools,
@@ -430,11 +430,11 @@ private class RecordingChatPlatform : ChatPlatformAdapter {
 
             override suspend fun markFailed(event: ChatMessageEvent) = Unit
         }
-    val turn = ChatTurn(delivery = output, lifecycle = output)
+    val outputChannel = OutputChannel(delivery = output, lifecycle = output, adapter = this)
 
-    override fun openTurn(event: ChatMessageEvent): ChatTurn = turn
+    override fun openTurn(event: ChatMessageEvent): OutputChannel = outputChannel
 
-    override fun openTurn(destination: ChatDestination): ChatTurn = turn
+    override fun openTurn(destination: ChatDestination): OutputChannel = outputChannel
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,

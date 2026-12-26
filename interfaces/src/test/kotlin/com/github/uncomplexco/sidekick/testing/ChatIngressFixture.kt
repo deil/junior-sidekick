@@ -1,8 +1,12 @@
 package com.github.uncomplexco.sidekick.testing
 
+import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.Inbox
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
@@ -11,7 +15,13 @@ import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
 import com.github.uncomplexco.sidekick.ports.InboxRepository
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
+import com.github.uncomplexco.sidekick.ports.UsersRepository
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
+import java.time.Clock
+import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeout
 
 internal class ChatIngressFixture(
     scope: SidekickCoroutineScope,
@@ -46,9 +56,59 @@ internal class ChatIngressFixture(
             session,
             events,
             adapter,
-            steering ->
-            turns.run(TurnTrigger.Incoming(session, events, adapter), steering)
+            inbox ->
+            turns.run(TurnTrigger.Incoming(session, events, adapter), inbox)
         }
     val receive =
         ReceiveChatMessageUsecase(inbox, subscriptions, Projects(projects, chat.platform), users)
+}
+
+internal class ChatAdmissionFixture(
+    val chat: StubChatAdapter = StubChatAdapter(),
+    val users: UsersRepository = InMemoryUsersRepository(),
+    clock: Clock = Clock.systemUTC(),
+) {
+    val chatSessions = InMemoryChatSessions()
+    val projectsRepo = InMemoryProjectsRepository()
+    val dispatched = mutableListOf<Pair<ConversationId, ChatMessageEvent>>()
+    private val job = SupervisorJob()
+    private val inbox =
+        Inbox(
+            SidekickCoroutineScope(CoroutineScope(job)),
+            InMemoryInboxRepository(chatSessions.sessions),
+            chatSessions.sessions,
+            projectsRepo,
+            mapOf(chat.platform to chat)::get,
+        ) { session, items, _, _ ->
+            dispatched += items.map { session to it.chatEvent() }
+        }
+    val usecase =
+        ReceiveChatMessageUsecase(
+            inbox,
+            chatSessions.chatSubscriptions,
+            Projects(projectsRepo, chat.platform),
+            UsersService(users, clock),
+        )
+
+    fun recordProject(channel: String): Long {
+        val project = Project(channel, chat.platform, channel, channel, Instant.EPOCH)
+        check(projectsRepo.addIfAbsent(project))
+        return requireNotNull(projectsRepo.findByUid(channel)?.id)
+    }
+
+    suspend fun subscribe(chatId: ChatConversationId) {
+        chatSessions.chatSubscriptions.subscribe(chatId, recordProject(chatId.channelId))
+    }
+
+    suspend fun runAndWait(
+        command: ReceiveChatMessageUsecase.Command
+    ): ReceiveChatMessageUsecase.Result {
+        val result = usecase.execute(command)
+        joinTurns()
+        return result
+    }
+
+    suspend fun joinTurns() {
+        withTimeout(10_000) { job.children.toList().forEach { it.join() } }
+    }
 }

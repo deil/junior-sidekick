@@ -6,13 +6,13 @@ import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.sourceScope
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
@@ -51,7 +51,7 @@ internal class DiscordPlatformService(
     override val botUsername: String
         get() = jda.selfUser.id
 
-    override fun openTurn(event: ChatMessageEvent): ChatTurn =
+    override fun openTurn(event: ChatMessageEvent): OutputChannel =
         openTurn(
             when {
                 event.threadId != null -> {
@@ -64,14 +64,14 @@ internal class DiscordPlatformService(
             }
         )
 
-    override fun openTurn(destination: ChatDestination): ChatTurn = openTurn {
+    override fun openTurn(destination: ChatDestination): OutputChannel = openTurn {
         when (destination) {
             is ChatDestination.Channel -> guildChannel(destination.channelId)
             is ChatDestination.Thread -> existingThread(destination.channelId, destination.threadId)
         }
     }
 
-    private fun openTurn(replyChannel: suspend () -> MessageChannel): ChatTurn {
+    private fun openTurn(replyChannel: suspend () -> MessageChannel): OutputChannel {
         val output =
             DiscordTurnOutput(
                 scope = scope,
@@ -94,7 +94,7 @@ internal class DiscordPlatformService(
                 sendCard = { sendCard(it, replyChannel) },
                 send = { send(replyChannel(), it) },
             )
-        return ChatTurn(delivery = output, lifecycle = output)
+        return OutputChannel(delivery = output, lifecycle = output, adapter = this)
     }
 
     override suspend fun ingestFiles(

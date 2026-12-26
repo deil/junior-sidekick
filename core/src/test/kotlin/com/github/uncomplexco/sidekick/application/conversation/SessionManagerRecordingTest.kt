@@ -137,7 +137,7 @@ class SessionManagerRecordingTest {
                 // Assert
                 assertEquals(initial.context.turnId, updated.context.turnId)
                 assertEquals(initial.context.aiModelProfile, updated.context.aiModelProfile)
-                assertEquals(listOf("m1", "m2"), updated.messages.map { it.id })
+                assertEquals(listOf("m1", "m2"), updated.input.map { it.id })
                 assertEquals("m2", updated.context.lastMessageId)
                 assertEquals(
                     listOf("old"),
@@ -180,7 +180,7 @@ class SessionManagerRecordingTest {
                 assertEquals(listOf("m1", "m2"), saved.messages.map { it.id })
                 assertMessage(first, saved.messages[0])
                 assertMessage(second, saved.messages[1])
-                assertEquals(listOf("m1", "m2"), turn.messages.map { it.id })
+                assertEquals(listOf("m1", "m2"), turn.input.map { it.id })
                 assertEquals(listOf("f1", "f2"), saved.files.map { it.id })
                 assertEquals(saved.files, turn.context.sessionFiles)
                 assertEquals(file("f1").localPath, saved.files[0].localPath)
@@ -199,7 +199,7 @@ class SessionManagerRecordingTest {
                 val turn = record(listOf(third, first, second))
 
                 // Assert
-                assertEquals(listOf("m3", "m1", "m2"), turn.messages.map { it.id })
+                assertEquals(listOf("m3", "m1", "m2"), turn.input.map { it.id })
                 assertEquals(listOf("m1", "m2", "m3"), reload().messages.map { it.id })
                 assertEquals("m3", turn.context.lastMessageId)
             }
@@ -230,7 +230,7 @@ class SessionManagerRecordingTest {
             val turn = record(listOf(current))
 
             // Assert
-            assertMessage(current, turn.messages.single())
+            assertMessage(current, turn.input.single())
             assertMessage(current, reload().messages.single())
             assertEquals("m1", turn.context.lastMessageId)
             assertTrue(turn.context.conversation.history.messages.isEmpty())
@@ -309,7 +309,7 @@ class SessionManagerRecordingTest {
                     listOf("old"),
                     turn.context.conversation.history.messages.map { it.id },
                 )
-                assertEquals(listOf("m1", "m2"), turn.messages.map { it.id })
+                assertEquals(listOf("m1", "m2"), turn.input.map { it.id })
             }
 
         @Test

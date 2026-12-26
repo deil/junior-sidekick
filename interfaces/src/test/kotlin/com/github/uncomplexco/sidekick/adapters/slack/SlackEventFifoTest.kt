@@ -1,8 +1,8 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.ports.InboxItem
 import com.slack.api.methods.response.conversations.ConversationsRepliesResponse
 import com.slack.api.model.Message
 import java.io.IOException
@@ -142,12 +142,13 @@ class SlackEventFifoTest {
         val turnStarted = CompletableDeferred<Unit>()
         val finishTurn = CompletableDeferred<Unit>()
         var stopRequested: () -> Boolean = { false }
-        var drained: SteeringInput? = null
-        SlackSubsystemHarness(dir) { _, _, _, inbox ->
-                stopRequested = inbox::stopRequested
+        val drained = CompletableDeferred<List<InboxItem>>()
+        SlackSubsystemHarness(dir) { session, _, _, inbox ->
+                val sessionUid = session.lockKey()
+                stopRequested = { inbox.stopRequested(sessionUid) }
                 turnStarted.complete(Unit)
                 finishTurn.await()
-                drained = inbox.drain()
+                drained.complete(inbox.drain(sessionUid))
             }
             .use { harness ->
                 harness.slack.userDetails = { userId ->
@@ -198,7 +199,7 @@ class SlackEventFifoTest {
                 assertTrue(stopRequested())
                 finishTurn.complete(Unit)
                 harness.awaitQueueIdle()
-                assertEquals(SteeringInput.StopRequested, drained)
+                assertEquals(emptyList(), runBlocking { withTimeout(5_000) { drained.await() } })
             }
     }
 

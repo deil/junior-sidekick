@@ -1,7 +1,5 @@
 package com.github.uncomplexco.sidekick.usecases
 
-import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
@@ -9,14 +7,10 @@ import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
-import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.koog.ConversationStateChatHistoryProvider
-import com.github.uncomplexco.sidekick.application.agent.koog.McpServersRegistry
+import com.github.uncomplexco.sidekick.application.agent.koog.KoogAgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
-import com.github.uncomplexco.sidekick.application.agent.koog.SidekickAgent
-import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.chat.ChannelKind
 import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
@@ -52,16 +46,18 @@ import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpoi
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
+import com.github.uncomplexco.sidekick.testing.EmptyAgentToolCatalog
+import com.github.uncomplexco.sidekick.testing.EmptyMcpServersRegistry
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
 import com.github.uncomplexco.sidekick.testing.sqliteProjectsRepository
+import com.github.uncomplexco.sidekick.testing.testKoogConfig
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
-import java.util.concurrent.Executors
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -72,11 +68,8 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -85,8 +78,7 @@ import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.mockito.Mockito.atLeastOnce
-import org.mockito.Mockito.mock
-import org.mockito.Mockito.mockStatic
+import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.spy
 import org.mockito.Mockito.verify
 import org.springframework.dao.DataAccessException
@@ -310,7 +302,7 @@ class ChatSessionPersistenceTest {
         val ingress =
             fixture.ingress(
                 chat,
-                AgentTurnExecutor { _, _, _, _ -> fail("Ignored input reached the agent") },
+                AgentTurnExecutor { _, _, _ -> fail("Ignored input reached the agent") },
             )
         val command =
             incoming(
@@ -346,7 +338,7 @@ class ChatSessionPersistenceTest {
                 fixture.persistence.sessions.insert("channel:thread", project.id, Instant.EPOCH)
             val chat = StubChatAdapter(platform = platform)
             val ingress =
-                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _ -> fail("Passive input ran") })
 
             val result = ingress.run(threadInput(platform, chat, "passive", "What happened next?"))
 
@@ -367,7 +359,7 @@ class ChatSessionPersistenceTest {
             val ingress =
                 fixture.ingress(
                     chat,
-                    AgentTurnExecutor { turn, _, _, _ ->
+                    AgentTurnExecutor { turn, _, _ ->
                         assertEquals(
                             listOf("legacy"),
                             turn.context.conversation.history.messages.map { it.id },
@@ -450,7 +442,7 @@ class ChatSessionPersistenceTest {
             val resume =
                 fixture.ingress(
                     chat,
-                    AgentTurnExecutor { turn, _, _, _ ->
+                    AgentTurnExecutor { turn, _, _ ->
                         val history = turn.context.conversation.history.messages
                         assertEquals(listOf("mention", "reply"), history.map { it.id })
                         answer("Resumed")
@@ -512,7 +504,7 @@ class ChatSessionPersistenceTest {
         val ingress =
             fixture.ingress(
                 chat,
-                AgentTurnExecutor { turn, _, _, _ ->
+                AgentTurnExecutor { turn, _, _ ->
                     priorTranscripts += turn.context.conversation.history.messages.map { it.text }
                     priorKoogHistories +=
                         ConversationStateChatHistoryProvider(fixture.store)
@@ -645,7 +637,7 @@ class ChatSessionPersistenceTest {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
             val chat = StubChatAdapter(channels = emptyMap())
             val ingress =
-                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Discovery failed") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _ -> fail("Discovery failed") })
 
             val result = ingress.run(firstMention(ChatPlatform.SLACK, chat))
 
@@ -800,6 +792,22 @@ class ChatSessionPersistenceTest {
                 it.botUsername = "UBOT"
             }
         val store = FilesystemConversationStateStore(config, platform)
+        private val sessions =
+            SessionManager(
+                store,
+                virtualPathsFactory(config, platform),
+                SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
+                ProjectContexts(),
+            )
+        private val participation =
+            TurnParticipation(
+                config,
+                DeterministicParticipationClassifier(),
+                ParticipationClassifier {
+                    TurnParticipationDecision.Respond(TurnParticipationReason.CLASSIFIER)
+                },
+            )
+        private val skills = StubSkillsCatalog()
         val persistence = TaskPersistenceFixture(config)
         val projects = Projects(persistence.projects, platform)
         val threadSource =
@@ -835,7 +843,7 @@ class ChatSessionPersistenceTest {
         }
 
         fun replyingIngress(chat: StubChatAdapter) =
-            ingress(chat, AgentTurnExecutor { _, _, _, _ -> answer("Answer") })
+            ingress(chat, AgentTurnExecutor { _, _, _ -> answer("Answer") })
 
         fun userMessageIds(conversation: ConversationId) =
             store
@@ -850,84 +858,29 @@ class ChatSessionPersistenceTest {
             history: ConversationStateChatHistoryProvider =
                 ConversationStateChatHistoryProvider(store),
         ): IngressRunner {
-            val koog =
-                KoogConfig(
-                    "test",
-                    "Sidekick",
-                    "",
-                    "test",
-                    "test",
-                    "low",
-                    "test",
-                    "test",
-                    "low",
-                    "test",
-                    "test",
-                    "low",
-                    "test",
-                    10,
-                )
+            val koog = spy(testKoogConfig())
+            doReturn(model).`when`(koog).createOpenRouterExecutor()
             val agent =
-                SidekickAgent(
+                KoogAgentTurnExecutor(
                     config,
                     koog,
                     SystemPromptBuilder(config, platform),
-                    TurnPromptBuilder(config, StubSkillsCatalog()),
-                    mock(AgentToolCatalog::class.java) { ToolRegistry {} },
-                    mock(McpServersRegistry::class.java) { emptyList<Nothing>() },
+                    TurnPromptBuilder(config, skills),
+                    EmptyAgentToolCatalog,
+                    EmptyMcpServersRegistry,
                     history,
                     TurnCheckpointPersistence(store),
                     WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
                 )
-            return ingress(
-                chat,
-                AgentTurnExecutor { turn, adapter, chatTurn, steering ->
-                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                        withContext(dispatcher) {
-                            mockStatic(
-                                    Class.forName(
-                                        "com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"
-                                    )
-                                )
-                                .use { openRouter ->
-                                    openRouter
-                                        .`when`<PromptExecutor> { koog.openRouterExecutor() }
-                                        .thenReturn(model)
-                                    yield()
-                                    agent.execute(turn, adapter, chatTurn, steering)
-                                }
-                        }
-                    }
-                },
-            )
+            return ingress(chat, agent)
         }
 
         fun ingress(chat: StubChatAdapter, agent: AgentTurnExecutor): IngressRunner {
-            val manager =
-                SessionManager(
-                    store,
-                    virtualPathsFactory(config, platform),
-                    SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
-                    ProjectContexts(),
-                )
-            val coordinator =
-                TurnCoordinator(
-                    manager,
-                    TurnParticipation(
-                        config,
-                        DeterministicParticipationClassifier(),
-                        ParticipationClassifier {
-                            TurnParticipationDecision.Respond(TurnParticipationReason.CLASSIFIER)
-                        },
-                    ),
-                    agent,
-                    StubSkillsCatalog(),
-                )
             val job = SupervisorJob()
             val usecase =
                 ChatIngressFixture(
                     SidekickCoroutineScope(CoroutineScope(job)),
-                    coordinator,
+                    TurnCoordinator(sessions, participation, agent, skills),
                     chat,
                     ChatSubscriptions(
                         persistence.sessions,

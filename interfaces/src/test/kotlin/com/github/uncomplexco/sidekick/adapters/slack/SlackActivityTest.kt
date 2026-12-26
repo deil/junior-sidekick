@@ -2,6 +2,7 @@ package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
@@ -59,7 +60,12 @@ class SlackActivityTest {
     fun `native stop event acknowledges immediately but notifies user only after work stops`() =
         runTest {
             // Arrange
-            Fixture(this, dir).use { fixture ->
+            val fixture =
+                Fixture(this, dir) { inbox ->
+                    check(inbox.stopRequested())
+                    TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
+                }
+            fixture.use {
                 fixture.receive(1)
                 awaitExternal(fixture.agentStarted)
                 runCurrent()
@@ -209,7 +215,16 @@ class SlackActivityTest {
         }
     }
 
-    private class Fixture(private val test: TestScope, dir: Path) : AutoCloseable {
+    private class Fixture(
+        private val test: TestScope,
+        dir: Path,
+        completeTurn: (AgentInbox) -> TurnExecutionResult = {
+            TurnExecutionResult.Completed(
+                AgentResponse("Finished"),
+                AgentStats("normal", AgentUsageStats()),
+            )
+        },
+    ) : AutoCloseable {
         val slack = SlackActivityApi { test.testScheduler.currentTime }
         val agentStarted = CompletableDeferred<Unit>()
         val finishAgent = CompletableDeferred<Unit>()
@@ -238,16 +253,10 @@ class SlackActivityTest {
                         error("No classification expected")
                     },
                 ),
-                AgentTurnExecutor { _, _, _, steer ->
+                AgentTurnExecutor { _, _, inbox ->
                     agentStarted.complete(Unit)
                     finishAgent.await()
-                    if (steer.stopRequested())
-                        TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
-                    else
-                        TurnExecutionResult.Completed(
-                            AgentResponse("Finished"),
-                            AgentStats("normal", AgentUsageStats()),
-                        )
+                    completeTurn(inbox)
                 },
                 StubSkillsCatalog(),
             )

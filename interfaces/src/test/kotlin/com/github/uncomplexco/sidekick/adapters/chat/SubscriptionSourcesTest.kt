@@ -18,6 +18,7 @@ import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import com.github.uncomplexco.sidekick.testing.usersService
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.model.event.AppMentionEvent
@@ -225,7 +226,7 @@ class SubscriptionSourcesTest {
                 projects,
                 mapOf(platform to chat)::get,
             ) { _, events, _, _ ->
-                dispatchedIds.addAll(events.map { it.message.id })
+                dispatchedIds.addAll(events.map { it.chatEvent().message.id })
             }
         private val usecase =
             ReceiveChatMessageUsecase(

@@ -3,7 +3,6 @@ package com.github.uncomplexco.sidekick.usecases
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.agent.AgentSteering
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
@@ -13,6 +12,7 @@ import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.core.User
@@ -21,10 +21,11 @@ import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScop
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
-import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
+import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.UsersRepository
+import com.github.uncomplexco.sidekick.testing.ChatAdmissionFixture
 import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
@@ -42,6 +43,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -49,12 +51,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
-import org.mockito.Mockito.mock
 
 class ChatUserAdmissionTest {
     @TempDir lateinit var directory: Path
     private val now = Instant.parse("2026-11-08T12:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
+    private val conversation = ConversationId("C123", "1700000000.000")
 
     private fun config() =
         AgentConfig(
@@ -90,12 +92,14 @@ class ChatUserAdmissionTest {
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Ada", "ada@example.com", "THOME", false, true))
             )
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         val user = sqliteUsersRepository(config).findByChatId("U123")
         assertNotNull(user)
         assertNotNull(user.id)
@@ -109,7 +113,6 @@ class ChatUserAdmissionTest {
         assertEquals(false, user.isBot)
         assertEquals(true, user.isGuest)
         assertEquals(now, user.chatDetailsUpdatedAt)
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @Test
@@ -118,7 +121,7 @@ class ChatUserAdmissionTest {
         val config = config()
         val users = sqliteUsersRepository(config)
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
 
         // Act
         val result =
@@ -126,6 +129,7 @@ class ChatUserAdmissionTest {
 
         // Assert
         assertEquals(ReceiveChatMessageUsecase.Result.Ignored, result)
+        assertTrue(harness.dispatched.isEmpty())
         assertNull(sqliteUsersRepository(config).findByChatId("U123"))
         assertTrue(chat.requestedUsers.isEmpty())
         assertTrue(chat.replies.isEmpty())
@@ -153,19 +157,20 @@ class ChatUserAdmissionTest {
             )
             val original = users.findByChatId("U123")
             val chat = StubChatAdapter()
-            val harness = harness(config, users, chat)
+            val harness = ChatAdmissionFixture(chat, users, clock)
+            val request = command(chat)
 
             // Act
-            harness.runAndWait(command(chat))
+            val result = harness.runAndWait(request)
 
             // Assert
+            harness.assertAdmitted(result, request)
             assertNotNull(original)
             assertEquals(
                 original.copy(lastSeenAt = now),
                 sqliteUsersRepository(config).findByChatId("U123"),
             )
             assertTrue(chat.requestedUsers.isEmpty())
-            assertEquals(listOf("Done"), chat.replies)
         }
 
     @Test
@@ -176,17 +181,18 @@ class ChatUserAdmissionTest {
         users.add(User("Ada", "ada@example.com", "google-ada", Instant.EPOCH, chatId = "U123"))
         val original = users.findByChatId("U123")!!
         val chat = StubChatAdapter()
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         val stored = sqliteUsersRepository(config).findByChatId("U123")
         assertEquals(original.copy(lastSeenAt = now), stored)
         assertTrue(stored!!.isMissingChatMetadata)
         assertEquals(listOf("U123"), chat.requestedUsers)
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @ParameterizedTest(
@@ -226,12 +232,14 @@ class ChatUserAdmissionTest {
                         ChatUserDetails("Slack Ada", "different@example.com", "THOME", false, false)
                 )
             )
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         val stored = sqliteUsersRepository(config).findByChatId("U123")
         assertEquals(
             original.copy(
@@ -245,7 +253,6 @@ class ChatUserAdmissionTest {
         )
         assertEquals(false, stored!!.isMissingChatMetadata)
         assertEquals(listOf("U123"), chat.requestedUsers)
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @Test
@@ -256,19 +263,20 @@ class ChatUserAdmissionTest {
         users.add(User("Ada", null, null, Instant.EPOCH, chatId = "U123", isBot = false))
         val original = users.findByChatId("U123")!!
         val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", null, "THOME")))
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         val stored = sqliteUsersRepository(config).findByChatId("U123")
         assertEquals(
             original.copy(chatWorkspaceId = "THOME", chatDetailsUpdatedAt = now, lastSeenAt = now),
             stored,
         )
         assertTrue(stored!!.isMissingChatMetadata)
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @Test
@@ -286,12 +294,14 @@ class ChatUserAdmissionTest {
                     "U123" to ChatUserDetails("Slack Ada", "ada@example.com", "THOME", false, false)
                 )
             )
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         assertEquals(
             original.copy(
                 chatId = "U123",
@@ -303,7 +313,6 @@ class ChatUserAdmissionTest {
             ),
             sqliteUsersRepository(config).findByChatId("U123"),
         )
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @Test
@@ -315,12 +324,14 @@ class ChatUserAdmissionTest {
             StubChatAdapter(
                 mapOf("U123" to ChatUserDetails("Build bot", null, "TEXTERNAL", true, false))
             )
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
+        val request = command(chat)
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.runAndWait(request)
 
         // Assert
+        harness.assertAdmitted(result, request)
         val user = sqliteUsersRepository(config).findByChatId("U123")
         assertNotNull(user)
         assertNull(user.email)
@@ -328,7 +339,6 @@ class ChatUserAdmissionTest {
         assertEquals(true, user.isBot)
         assertEquals(false, user.isGuest)
         assertEquals(now, user.chatDetailsUpdatedAt)
-        assertEquals(listOf("Done"), chat.replies)
     }
 
     @Test
@@ -343,15 +353,22 @@ class ChatUserAdmissionTest {
                     "U456" to ChatUserDetails("Grace", null),
                 )
             )
-        val harness = harness(config, users, chat)
+        val harness = ChatAdmissionFixture(chat, users, clock)
         val thread = ChatConversationId("C123", "1700000000.000")
+        val firstRequest = command(chat, message(), thread)
+        val secondRequest = command(chat, message("U456").copy(id = "1700000001.000"), thread)
+        val first = harness.runAndWait(firstRequest)
 
         // Act
-        harness.usecase.execute(command(chat, message(), thread))
-        harness.usecase.execute(command(chat, message("U456").copy(id = "1700000001.000"), thread))
-        harness.joinTurns()
+        val second = harness.runAndWait(secondRequest)
 
         // Assert
+        val enqueued = ReceiveChatMessageUsecase.Result.Enqueued(conversation)
+        assertEquals(listOf(enqueued, enqueued), listOf(first, second))
+        assertEquals(
+            listOf(conversation to firstRequest.event, conversation to secondRequest.event),
+            harness.dispatched,
+        )
         val persisted = sqliteUsersRepository(config)
         val ada = persisted.findByChatId("U123")
         val grace = persisted.findByChatId("U456")
@@ -364,7 +381,6 @@ class ChatUserAdmissionTest {
         assertNull(ada.chatWorkspaceId)
         assertNull(ada.isBot)
         assertNull(ada.isGuest)
-        assertTrue(chat.replies.isNotEmpty())
     }
 
     @Test
@@ -373,15 +389,18 @@ class ChatUserAdmissionTest {
         val config = config()
         val users = sqliteUsersRepository(config)
         val chat = StubChatAdapter()
-        val harness = harness(config, users, chat)
+        val harness = turnHarness(config, users, chat) { _, _, _ -> completed("I can help") }
 
         // Act
-        harness.runAndWait(command(chat))
+        val result = harness.usecase.execute(command(chat))
+        harness.joinTurns()
 
         // Assert
+        assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(conversation), result)
         assertNull(sqliteUsersRepository(config).findByChatId("U123"))
         assertEquals(listOf("U123"), chat.requestedUsers)
-        assertEquals(listOf("Done"), chat.replies)
+        assertEquals(listOf("I can help"), chat.replies)
+        assertEquals(listOf("1700000000.000"), chat.completedEvents.map { it.message.id })
     }
 
     @Test
@@ -400,37 +419,47 @@ class ChatUserAdmissionTest {
                     )
                 )
             val harness =
-                harness(config, users, chat) { steering ->
+                turnHarness(config, users, chat) { _, _, steering ->
                     agentStarted.complete(Unit)
                     allowDrain.await()
                     steering.drain()
+                    completed("I can help")
                 }
             val thread = ChatConversationId("C123", "1700000000.000")
 
             // Act
             withTimeout(10_000) {
-                harness.usecase.execute(command(chat, message(), thread))
+                val first = harness.usecase.execute(command(chat, message(), thread))
                 agentStarted.await()
-                harness.usecase.execute(
-                    command(
-                        chat,
-                        message("U456", IncomingMessageType.PASSIVE_MESSAGE)
-                            .copy(id = "1700000001.000"),
-                        thread,
+                val second =
+                    harness.usecase.execute(
+                        command(
+                            chat,
+                            message("U456", IncomingMessageType.PASSIVE_MESSAGE)
+                                .copy(id = "1700000001.000"),
+                            thread,
+                        )
                     )
-                )
                 val lookupsBeforeDrain = chat.requestedUsers.toList()
+                val graceBeforeDrain = sqliteUsersRepository(config).findByChatId("U456")
                 allowDrain.complete(Unit)
                 harness.joinTurns()
 
                 // Assert
+                val enqueued = ReceiveChatMessageUsecase.Result.Enqueued(conversation)
+                assertEquals(listOf(enqueued, enqueued), listOf(first, second))
                 assertEquals(listOf("U123", "U456"), lookupsBeforeDrain)
+                assertEquals("grace@example.com", graceBeforeDrain?.email)
                 assertEquals(listOf("U123", "U456"), chat.requestedUsers)
                 val persisted = sqliteUsersRepository(config)
                 assertEquals("ada@example.com", persisted.findByChatId("U123")?.email)
                 assertEquals("grace@example.com", persisted.findByChatId("U456")?.email)
                 assertEquals(now, persisted.findByChatId("U456")?.lastSeenAt)
-                assertEquals(listOf("Done"), chat.replies)
+                assertEquals(listOf("I can help"), chat.replies)
+                assertEquals(
+                    listOf("1700000000.000", "1700000001.000"),
+                    chat.completedEvents.map { it.message.id },
+                )
             }
         }
 
@@ -444,45 +473,58 @@ class ChatUserAdmissionTest {
             val allowDrain = CompletableDeferred<Unit>()
             val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
             val harness =
-                harness(config, users, chat) { steering ->
+                turnHarness(config, users, chat) { _, _, steering ->
                     agentStarted.complete(Unit)
                     allowDrain.await()
                     steering.drain()
+                    completed("I can help")
                 }
             val thread = ChatConversationId("C123", "1700000000.000")
 
             // Act
             withTimeout(10_000) {
-                harness.usecase.execute(command(chat, message(), thread))
+                val initial = harness.usecase.execute(command(chat, message(), thread))
                 agentStarted.await()
-                harness.usecase.execute(
-                    command(chat, message().copy(id = "1700000001.000"), thread)
-                )
-                harness.usecase.execute(
-                    command(chat, message().copy(id = "1700000002.000"), thread)
-                )
-                harness.usecase.execute(
-                    command(chat, message().copy(id = "1700000003.000"), thread)
-                )
+                val steeringIds = listOf("1700000001.000", "1700000002.000", "1700000003.000")
+                val steered = steeringIds.map { id ->
+                    harness.usecase.execute(command(chat, message().copy(id = id), thread))
+                }
                 val lookupsBeforeDrain = chat.requestedUsers.toList()
                 allowDrain.complete(Unit)
                 harness.joinTurns()
 
                 // Assert
+                val enqueued = ReceiveChatMessageUsecase.Result.Enqueued(conversation)
+                assertEquals(
+                    listOf(enqueued, enqueued, enqueued, enqueued),
+                    listOf(initial) + steered,
+                )
                 assertEquals(listOf("U123", "U123", "U123", "U123"), lookupsBeforeDrain)
                 assertEquals(listOf("U123", "U123", "U123", "U123"), chat.requestedUsers)
                 val stored = assertNotNull(sqliteUsersRepository(config).findByChatId("U123"))
                 assertEquals("ada@example.com", stored.email)
                 assertEquals(now, stored.lastSeenAt)
-                assertEquals(listOf("Done"), chat.replies)
+                assertEquals(listOf("I can help"), chat.replies)
+                assertEquals(
+                    listOf("1700000000.000") + steeringIds,
+                    chat.completedEvents.map { it.message.id },
+                )
             }
         }
 
-    private fun harness(
+    private fun ChatAdmissionFixture.assertAdmitted(
+        result: ReceiveChatMessageUsecase.Result,
+        command: ReceiveChatMessageUsecase.Command,
+    ) {
+        assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(conversation), result)
+        assertEquals(listOf(conversation to command.event), dispatched)
+    }
+
+    private fun turnHarness(
         config: AgentConfig,
         users: UsersRepository,
         chat: StubChatAdapter,
-        duringExecution: suspend (AgentSteering) -> Unit = {},
+        agent: AgentTurnExecutor,
     ): Harness {
         config.botUsername = "UBOT"
         val sessions =
@@ -492,21 +534,17 @@ class ChatUserAdmissionTest {
                 SessionContextCompactor { _, _, _ -> error("Unexpected compaction") },
                 ProjectContexts(),
             )
+        val participation =
+            TurnParticipation(
+                config,
+                DeterministicParticipationClassifier(),
+                ParticipationClassifier { error("Unexpected participation classification") },
+            )
         val coordinator =
             TurnCoordinator(
                 sessions,
-                TurnParticipation(
-                    config,
-                    DeterministicParticipationClassifier(),
-                    mock(LlmParticipationClassifier::class.java),
-                ),
-                AgentTurnExecutor { _, _, _, steering ->
-                    duringExecution(steering)
-                    TurnExecutionResult.Completed(
-                        AgentResponse("Done"),
-                        AgentStats("normal", AgentUsageStats()),
-                    )
-                },
+                participation,
+                agent,
                 StubSkillsCatalog(),
             )
         val job = SupervisorJob()
@@ -524,18 +562,18 @@ class ChatUserAdmissionTest {
 
     private class Harness(
         val usecase: ReceiveChatMessageUsecase,
-        private val job: kotlinx.coroutines.CompletableJob,
+        private val job: Job,
     ) {
-        suspend fun runAndWait(
-            command: ReceiveChatMessageUsecase.Command
-        ): ReceiveChatMessageUsecase.Result {
-            val result = usecase.execute(command)
-            joinTurns()
-            return result
-        }
-
         suspend fun joinTurns() {
             withTimeout(10_000) { job.children.toList().forEach { it.join() } }
         }
+    }
+
+    companion object {
+        private fun completed(text: String) =
+            TurnExecutionResult.Completed(
+                AgentResponse(text),
+                AgentStats("normal", AgentUsageStats()),
+            )
     }
 }

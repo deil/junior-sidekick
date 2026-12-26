@@ -1,17 +1,17 @@
 package com.github.uncomplexco.sidekick.application.turn
 
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Automation
+import com.github.uncomplexco.sidekick.ports.InboxItem
 
 sealed interface TurnTrigger {
     val chat: ChatPlatformAdapter
 
     data class Incoming(
         val conversationId: ConversationId,
-        val events: List<ChatMessageEvent>,
+        val events: List<InboxItem>,
         override val chat: ChatPlatformAdapter,
     ) : TurnTrigger
 

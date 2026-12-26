@@ -2,13 +2,12 @@ package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
+import com.github.uncomplexco.sidekick.application.chat.Inbox
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import java.nio.file.Path
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -22,8 +21,8 @@ class SlackSessionConsumerTest {
     @Test
     fun `another session replies while a root and its thread stay serialized`() {
         val turns = ControlledTurns()
-        SlackSubsystemHarness(dir) { _, events, chat, inbox ->
-                turns.run(chat.openTurn(events.first()), inbox)
+        SlackSubsystemHarness(dir) { session, events, chat, inbox ->
+                turns.run(chat.openTurn(events.first().chatEvent()), inbox, session.lockKey())
             }
             .use { slack ->
                 // Arrange
@@ -77,8 +76,8 @@ class SlackSessionConsumerTest {
     @Test
     fun `messages after the final steering drain form one reply in the next turn`() {
         val turns = ControlledTurns()
-        SlackSubsystemHarness(dir) { _, events, chat, inbox ->
-                turns.run(chat.openTurn(events.first()), inbox)
+        SlackSubsystemHarness(dir) { session, events, chat, inbox ->
+                turns.run(chat.openTurn(events.first().chatEvent()), inbox, session.lockKey())
             }
             .use { slack ->
                 // Arrange
@@ -129,12 +128,12 @@ class SlackSessionConsumerTest {
         val firstRoot = "1700000110.000"
         val secondRoot = "1700000111.000"
         SlackSubsystemHarness(dir) { session, events, chat, inbox ->
-                val turn = chat.openTurn(events.first())
+                val turn = chat.openTurn(events.first().chatEvent())
                 turn.lifecycle.begin()
                 try {
                     turn.lifecycle.reportStatus("Starting ${session.threadId}")
                     turn.lifecycle.reportStatus("Working ${session.threadId}")
-                    turns.run(turn, inbox)
+                    turns.run(turn, inbox, session.lockKey())
                 } finally {
                     turn.lifecycle.end()
                 }
@@ -172,8 +171,8 @@ class SlackSessionConsumerTest {
     @Test
     fun `DM thread replies steer and continue the root session`() {
         val turns = ControlledTurns()
-        SlackSubsystemHarness(dir) { _, events, chat, inbox ->
-                turns.run(chat.openTurn(events.first()), inbox)
+        SlackSubsystemHarness(dir) { session, events, chat, inbox ->
+                turns.run(chat.openTurn(events.first().chatEvent()), inbox, session.lockKey())
             }
             .use { slack ->
                 val dm = "D110"
@@ -218,8 +217,8 @@ class SlackSessionConsumerTest {
     @Test
     fun `second DM root replies independently while the first root is running`() {
         val turns = ControlledTurns()
-        SlackSubsystemHarness(dir) { _, events, chat, inbox ->
-                turns.run(chat.openTurn(events.first()), inbox)
+        SlackSubsystemHarness(dir) { session, events, chat, inbox ->
+                turns.run(chat.openTurn(events.first().chatEvent()), inbox, session.lockKey())
             }
             .use { slack ->
                 val dm = "D110"
@@ -258,8 +257,8 @@ class SlackSessionConsumerTest {
     @Test
     fun `steering preserves enqueue order when Slack delivers a root mention between thread replies`() {
         val turns = ControlledTurns()
-        SlackSubsystemHarness(dir) { _, events, chat, inbox ->
-                turns.run(chat.openTurn(events.first()), inbox)
+        SlackSubsystemHarness(dir) { session, events, chat, inbox ->
+                turns.run(chat.openTurn(events.first().chatEvent()), inbox, session.lockKey())
             }
             .use { slack ->
                 // Arrange: A thread mention arrives before the event for the original root mention.
@@ -302,23 +301,23 @@ class SlackSessionConsumerTest {
     private class ControlledTurns {
         private val started = Channel<RunningTurn>(Channel.UNLIMITED)
 
-        suspend fun run(chatTurn: ChatTurn, inbox: SteeringInbox) {
-            val turn = RunningTurn(inbox)
+        suspend fun run(output: OutputChannel, inbox: Inbox, sessionUid: String) {
+            val turn = RunningTurn(inbox, sessionUid)
             started.send(turn)
-            chatTurn.delivery.deliver(AgentResponse(turn.answer.await()))
+            output.delivery.deliver(AgentResponse(turn.answer.await()))
             turn.replied.complete(Unit)
         }
 
         fun next(): RunningTurn = runBlocking { withTimeout(5_000) { started.receive() } }
     }
 
-    private class RunningTurn(private val inbox: SteeringInbox) {
+    private class RunningTurn(private val inbox: Inbox, private val sessionUid: String) {
         val answer = CompletableDeferred<String>()
         val replied = CompletableDeferred<Unit>()
 
         fun drainIds(): List<String> = runBlocking {
             withTimeout(5_000) {
-                assertIs<SteeringInput.Messages>(inbox.drain()).events.map { it.message.id }
+                inbox.drain(sessionUid).map { it.chatEvent().message.id }
             }
         }
 

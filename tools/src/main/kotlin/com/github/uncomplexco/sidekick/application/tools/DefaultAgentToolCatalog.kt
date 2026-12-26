@@ -112,14 +112,14 @@ class DefaultAgentToolCatalog(
                     .asTools()
             },
             ToolRegistration("discord-history", ToolAccess.SHARED) {
-                val chat = it.chat
+                val chat = it.output.adapter
                 val source = it.turn.chatSource
                 if (chat is DiscordBackedChatPlatformAdapter && source != null) {
                     discordTools(chat, source)
                 } else emptyList()
             },
             ToolRegistration("slack-read", ToolAccess.SHARED) {
-                val chat = it.chat
+                val chat = it.output.adapter
                 if (chat is SlackBackedChatPlatformAdapter) {
                     SlackChannelTools(sharedContext.slackClient).asTools() +
                         SlackHistoryTools(sharedContext.slackClient, it.turn, projects)
@@ -147,7 +147,7 @@ class DefaultAgentToolCatalog(
                         subagentRunner,
                         taskRecorder,
                         execution.turn,
-                        execution.chatTurn.lifecycle,
+                        execution.output.lifecycle,
                         subagents.catalog().subagents,
                         execution.onSubagentCompleted,
                         bindTools = { child ->
@@ -155,13 +155,13 @@ class DefaultAgentToolCatalog(
                         },
                         subagentOutput =
                             if (execution.delegationDepth == 0 && !execution.turn.headless)
-                                execution.chatTurn.lifecycle
+                                execution.output.lifecycle
                             else null,
                     )
                 )
             },
             ToolRegistration("slack-output", ToolAccess.ORCHESTRATOR_ONLY) {
-                if (it.chat is SlackBackedChatPlatformAdapter) {
+                if (it.output.adapter is SlackBackedChatPlatformAdapter) {
                     ReplyAttachmentTools(it.replyAttachments).asTools() +
                         SlackCanvasTools(
                                 sharedContext.slackClient,
@@ -172,13 +172,13 @@ class DefaultAgentToolCatalog(
                 } else emptyList()
             },
             ToolRegistration("automations", ToolAccess.ORCHESTRATOR_ONLY) {
-                if (it.chat is SlackBackedChatPlatformAdapter) {
+                if (it.output.adapter is SlackBackedChatPlatformAdapter) {
                     AutomationTools(it.turn.conversation.conversationId.channelId, automations)
                         .asLlmTools()
                 } else emptyList()
             },
             ToolRegistration("session-settings", ToolAccess.ORCHESTRATOR_ONLY) {
-                if (it.chat is SlackBackedChatPlatformAdapter) {
+                if (it.output.adapter is SlackBackedChatPlatformAdapter) {
                     ConversationIntelligenceLevelTools(
                             sharedContext.slackClient,
                             it.turn,
@@ -188,7 +188,7 @@ class DefaultAgentToolCatalog(
                 } else emptyList()
             },
             ToolRegistration("mcp-auth", ToolAccess.ORCHESTRATOR_ONLY) {
-                mcpAuthTools.asTools(it.chatTurn.delivery)
+                mcpAuthTools.asTools(it.output.delivery)
             },
         ) +
             sidekickToolProviders.flatMap { provider ->
@@ -230,7 +230,7 @@ class DefaultAgentToolCatalog(
                 .filter { orchestrator || it.access == ToolAccess.SHARED }
                 .flatMap { it.bind(context) } +
                 TodoTool(
-                    if (orchestrator && !context.turn.headless) context.chatTurn.lifecycle else null
+                    if (orchestrator && !context.turn.headless) context.output.lifecycle else null
                 )
         val registry = ToolRegistry { tools(tools) }
         log.info(

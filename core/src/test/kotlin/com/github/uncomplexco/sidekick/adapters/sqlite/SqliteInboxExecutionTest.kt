@@ -8,13 +8,13 @@ import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.ports.InboxItem
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import java.nio.file.Path
 import java.time.Instant
 import kotlin.test.assertEquals
@@ -98,27 +98,28 @@ class SqliteInboxExecutionTest {
                         events,
                         chat,
                         _ ->
-                        handled += Triple(id, events, chat)
+                        handled += Triple(id, events.map(InboxItem::chatEvent), chat)
                     }
                 val inbox = newInbox(repository)
                 try {
                     val rootAccepted =
                         inbox.enqueue(
                             sessionUid,
-                            Inbox.CHAT_MESSAGE,
+                            "chat:Message",
                             Json.encodeToJsonElement(root),
                         )
                     owner.children.toList().joinAll()
                     val replyAccepted =
                         inbox.enqueue(
                             sessionUid,
-                            Inbox.CHAT_MESSAGE,
+                            "chat:Message",
                             Json.encodeToJsonElement(reply),
                         )
                     owner.children.toList().joinAll()
                     assertTrue(rootAccepted)
                     assertTrue(replyAccepted)
                     assertEquals(emptyList(), handled)
+                    assertEquals(emptyList(), inbox.drain(sessionUid))
                     assertEquals(2, pending(jdbc, session.id))
                     inbox.requestStop(sessionUid)
                     adapters = mapOf(ChatPlatform.DISCORD to discord, ChatPlatform.SLACK to slack)
@@ -156,7 +157,7 @@ class SqliteInboxExecutionTest {
             val root = event("root", null, 100)
             val stored = event("stored", "root", 300)
             val live = event("live", "root", 200)
-            val active = CompletableDeferred<SteeringInbox>()
+            val active = CompletableDeferred<Unit>()
             val finish = CompletableDeferred<Unit>()
             val batches = mutableListOf<List<ChatMessageEvent>>()
             val chat = StubChatAdapter()
@@ -167,26 +168,22 @@ class SqliteInboxExecutionTest {
                     sessions,
                     projects,
                     findChat = mapOf(ChatPlatform.SLACK to chat)::get,
-                ) { _, events, _, steering ->
-                    batches += events
-                    active.complete(steering)
+                ) { _, events, _, _ ->
+                    batches += events.map(InboxItem::chatEvent)
+                    active.complete(Unit)
                     finish.await()
                 }
-            assertTrue(
-                inbox.enqueue(sessionUid, Inbox.CHAT_MESSAGE, Json.encodeToJsonElement(root))
-            )
-            val steering = active.await()
-            repository.enqueue(sessionUid, Inbox.CHAT_MESSAGE, Json.encodeToJsonElement(stored))
-            assertTrue(
-                inbox.enqueue(sessionUid, Inbox.CHAT_MESSAGE, Json.encodeToJsonElement(live))
-            )
+            assertTrue(inbox.enqueue(sessionUid, "chat:Message", Json.encodeToJsonElement(root)))
+            active.await()
+            repository.enqueue(sessionUid, "chat:Message", Json.encodeToJsonElement(stored))
+            assertTrue(inbox.enqueue(sessionUid, "chat:Message", Json.encodeToJsonElement(live)))
             assertEquals(2, pending(jdbc, session.id))
 
-            val drained = steering.drain()
+            val drained = inbox.drain(sessionUid).map(InboxItem::chatEvent)
             finish.complete(Unit)
             coroutineContext.job.children.toList().joinAll()
 
-            assertEquals(SteeringInput.Messages(listOf(stored, live)), drained)
+            assertEquals(listOf(stored, live), drained)
             assertEquals(listOf(listOf(root)), batches)
             assertEquals(0, pending(jdbc, session.id))
         }

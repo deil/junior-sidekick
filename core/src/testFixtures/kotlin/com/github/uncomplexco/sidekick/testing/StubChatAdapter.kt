@@ -8,9 +8,9 @@ import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -34,7 +34,7 @@ class StubChatAdapter(
     val processingEvents = mutableListOf<ChatMessageEvent>()
     val completedEvents = mutableListOf<ChatMessageEvent>()
     override val botUsername = "UBOT"
-    private val output =
+    private val turnOutput =
         object : TurnLifecycle, ResponseDelivery {
             override fun begin() {
                 lifecycleEvents += "begin"
@@ -70,14 +70,14 @@ class StubChatAdapter(
                 return PublishedMessage("reply", 1000)
             }
         }
-    val turn = ChatTurn(delivery = output, lifecycle = output)
+    val output = OutputChannel(delivery = turnOutput, lifecycle = turnOutput, adapter = this)
 
-    override fun openTurn(event: ChatMessageEvent): ChatTurn {
+    override fun openTurn(event: ChatMessageEvent): OutputChannel {
         openedEvents += event
-        return turn
+        return output
     }
 
-    override fun openTurn(destination: ChatDestination): ChatTurn = turn
+    override fun openTurn(destination: ChatDestination): OutputChannel = output
 
     override suspend fun loadHistory(
         event: ChatMessageEvent,

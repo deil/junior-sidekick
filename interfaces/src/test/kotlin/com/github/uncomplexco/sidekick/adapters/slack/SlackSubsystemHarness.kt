@@ -8,7 +8,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
@@ -19,12 +18,14 @@ import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
+import com.github.uncomplexco.sidekick.ports.InboxItem
 import com.github.uncomplexco.sidekick.ports.InboxRepository
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryUsersRepository
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.Slack
@@ -65,9 +66,9 @@ internal class SlackSubsystemHarness(
     onBatch:
         suspend (
             ConversationId,
-            List<ChatMessageEvent>,
+            List<InboxItem>,
             ChatPlatformAdapter,
-            SteeringInbox,
+            Inbox,
         ) -> Unit =
         { _, _, _, _ ->
         },
@@ -143,7 +144,8 @@ internal class SlackSubsystemHarness(
                 chatSessions.sessions,
                 projectsRepo,
                 findChat = mapOf(slackPlatform.platform to slackPlatform)::get,
-            ) { conversationId, events, chat, inbox ->
+            ) { conversationId, items, chat, inbox ->
+                val events = items.map(InboxItem::chatEvent)
                 val first = events.first()
                 synchronized(recordedDispatched) {
                     recordedDispatched +=
@@ -153,7 +155,7 @@ internal class SlackSubsystemHarness(
                             events.map { it.message },
                         )
                 }
-                onBatch(conversationId, events, chat, inbox)
+                onBatch(conversationId, items, chat, inbox)
             }
         val receiveChatMessage =
             ReceiveChatMessageUsecase(

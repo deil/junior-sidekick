@@ -152,7 +152,8 @@ class DefaultAgentToolCatalogTest {
         val fixture = ToolCatalogFixture(root)
         val chat = SubagentProgressChat()
         val explicit = SubagentProgressChat()
-        val context = fixture.execution(chat = chat).copy(chatTurn = explicit.turn)
+        val execution = fixture.execution(chat = chat)
+        val context = execution.copy(output = execution.output.copy(lifecycle = explicit.recorder))
         val task = fixture.catalog.bindOrchestrator(context).getTool<TaskTool>()
 
         val result = task.execute(TaskTool.Args("Find owners", "Inspect the repo"))
@@ -171,7 +172,9 @@ class DefaultAgentToolCatalogTest {
             val fixture = ToolCatalogFixture(root)
             val chat = SubagentProgressChat()
             val explicit = SubagentProgressChat()
-            val context = fixture.execution(chat = chat).copy(chatTurn = explicit.turn)
+            val execution = fixture.execution(chat = chat)
+            val context =
+                execution.copy(output = execution.output.copy(lifecycle = explicit.recorder))
             val parent = fixture.catalog.bindOrchestrator(context).getTool<TaskTool>()
             parent.execute(TaskTool.Args("Inspect repository", "Inspect the project"))
             val task = fixture.runner.registries.single().getTool<TaskTool>()
@@ -211,7 +214,7 @@ class DefaultAgentToolCatalogTest {
         val context = fixture.execution(chat = chat)
         val registry =
             fixture.catalog.bindOrchestrator(
-                context.copy(chatTurn = context.chatTurn.copy(lifecycle = explicit))
+                context.copy(output = context.output.copy(lifecycle = explicit))
             )
         val todo = registry.getTool<TodoTool>()
         val todos =

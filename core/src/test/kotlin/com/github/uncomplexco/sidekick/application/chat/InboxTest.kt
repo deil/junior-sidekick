@@ -8,13 +8,12 @@ import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -32,9 +31,9 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Test
 
@@ -51,96 +50,84 @@ class InboxTest {
         val final = event("final", "root")
         enqueue(root)
         val first = turns.receive()
-        val initiallyEmpty = first.inbox.drain()
+        val initiallyEmpty = inbox.drain(SESSION)
         val accepted = listOf(enqueue(newer), enqueue(older))
         inbox.wake(SESSION)
 
-        val steered = first.inbox.drain()
-        val empty = first.inbox.drain()
+        val steered = inbox.drain(SESSION).map(InboxItem::chatEvent)
+        val empty = inbox.drain(SESSION)
         val finalAccepted = enqueue(final)
 
-        assertEquals(listOf(root), first.events)
-        assertEquals(SteeringInput.Messages(emptyList()), initiallyEmpty)
+        assertEquals(listOf(root), first.items.map(InboxItem::chatEvent))
+        assertEquals(emptyList(), initiallyEmpty)
         assertEquals(listOf(true, true), accepted)
-        assertEquals(SteeringInput.Messages(listOf(newer, older)), steered)
-        assertEquals(SteeringInput.Messages(emptyList()), empty)
+        assertEquals(listOf(newer, older), steered)
+        assertEquals(emptyList(), empty)
         assertTrue(finalAccepted)
         assertTrue(turns.tryReceive().isFailure)
         first.finish.complete(Unit)
         val second = turns.receive()
-        assertEquals(listOf(final), second.events)
+        assertEquals(listOf(final), second.items.map(InboxItem::chatEvent))
         second.finish.complete(Unit)
         awaitConsumers()
         assertEquals(emptyList(), items.pending(SESSION))
     }
 
     @Test
-    fun `expired steering cannot read stop or take input from a subsequent turn`() = inboxTest {
-        enqueue(event("first"))
-        val first = turns.receive()
-        enqueue(event("second"))
-        first.finish.complete(Unit)
-        val second = turns.receive()
-        val pending = event("pending")
-        enqueue(pending)
-
-        assertFailsWith<IllegalStateException> { first.inbox.stopRequested() }
-        assertFailsWith<IllegalStateException> { first.inbox.drain() }
-        assertEquals(SteeringInput.Messages(listOf(pending)), second.inbox.drain())
-    }
-
-    @Test
     fun `stop discards pending input and rejects input until the handler returns`() = inboxTest {
         enqueue(event("root", null))
         val first = turns.receive()
-        enqueue(event("waiting"))
+        assertTrue(inbox.enqueue(SESSION, "test:Pending", JsonNull))
 
         inbox.requestStop(SESSION)
-        val atCheckpoint = first.inbox.drain()
-        val atNextCheckpoint = first.inbox.drain()
-        val accepted = enqueue(event("during-stop"))
+        val atCheckpoint = inbox.stopRequested(SESSION)
+        val drained = inbox.drain(SESSION)
+        val atNextCheckpoint = inbox.stopRequested(SESSION)
+        val accepted = inbox.enqueue(SESSION, "test:Pending", JsonPrimitive("during-stop"))
 
-        assertTrue(first.inbox.stopRequested())
-        assertEquals(SteeringInput.StopRequested, atCheckpoint)
-        assertEquals(SteeringInput.StopRequested, atNextCheckpoint)
+        assertTrue(atCheckpoint)
+        assertEquals(emptyList(), drained)
+        assertTrue(atNextCheckpoint)
         assertFalse(accepted)
         assertEquals(emptyList(), items.pending(SESSION))
         first.finish.complete(Unit)
         awaitConsumers()
+        assertFalse(inbox.stopRequested(SESSION))
         assertTrue(turns.tryReceive().isFailure)
         val fresh = event("fresh")
         assertTrue(enqueue(fresh))
         val second = turns.receive()
-        assertEquals(listOf(fresh), second.events)
-        assertFalse(second.inbox.stopRequested())
+        assertEquals(listOf(fresh), second.items.map(InboxItem::chatEvent))
+        assertFalse(inbox.stopRequested(SESSION))
     }
 
     @Test
     fun `stopping one session leaves its sibling running with its own pending inputs`() =
         inboxTest {
             enqueue(event("root", null))
-            val first = turns.receive()
+            turns.receive()
             enqueue(event("sibling", null), SIBLING)
-            val sibling = turns.receive()
+            turns.receive()
             val pending = event("pending", "sibling")
             enqueue(pending, SIBLING)
 
             inbox.requestStop(SESSION)
 
-            assertTrue(first.inbox.stopRequested())
-            assertFalse(sibling.inbox.stopRequested())
-            assertEquals(SteeringInput.Messages(listOf(pending)), sibling.inbox.drain())
+            assertTrue(inbox.stopRequested(SESSION))
+            assertFalse(inbox.stopRequested(SIBLING))
+            assertEquals(listOf(pending), inbox.drain(SIBLING).map(InboxItem::chatEvent))
         }
 
     @Test
     fun `idle stop preserves persisted input without starting a consumer`() = inboxTest {
         val payload = Json.encodeToJsonElement(event("pending"))
-        items.enqueue(SESSION, Inbox.CHAT_MESSAGE, payload)
+        items.enqueue(SESSION, "chat:Message", payload)
 
         inbox.requestStop(SESSION)
         awaitConsumers()
 
         assertEquals(listOf(payload), items.pending(SESSION).map { it.payload })
+        assertFalse(inbox.stopRequested(SESSION))
         assertEquals(emptyList(), adapterLookups)
         assertTrue(turns.tryReceive().isFailure)
     }
@@ -155,6 +142,7 @@ class InboxTest {
 
         assertEquals(emptyList(), items.pending(SESSION))
         assertTrue(turns.tryReceive().isFailure)
+        assertFalse(inbox.stopRequested(SESSION))
     }
 
     @Test
@@ -176,30 +164,29 @@ class InboxTest {
         }
 
     @Test
-    fun `cancelling the consumer scope expires steering and leaves pending input in storage`() =
-        inboxTest {
-            assertTrue(enqueue(event("first")))
-            val first = turns.receive()
-            val pending = event("pending")
-            assertTrue(enqueue(pending))
+    fun `cancelling the consumer scope leaves pending input in storage`() = inboxTest {
+        assertTrue(enqueue(event("first")))
+        turns.receive()
+        val pending = event("pending")
+        assertTrue(enqueue(pending))
 
-            cancelConsumers()
+        cancelConsumers()
 
-            assertFailsWith<IllegalStateException> { first.inbox.drain() }
-            assertTrue(turns.tryReceive().isFailure)
-            assertEquals(
-                listOf(Json.encodeToJsonElement(pending)),
-                items.pending(SESSION).map { it.payload },
-            )
-        }
+        assertEquals(emptyList(), inbox.drain(SESSION))
+        assertTrue(turns.tryReceive().isFailure)
+        assertEquals(
+            listOf(Json.encodeToJsonElement(pending)),
+            items.pending(SESSION).map { it.payload },
+        )
+    }
 
     @Test
-    fun `a failed handler expires steering and dispatches only unconsumed input`() = inboxTest {
+    fun `a failed handler dispatches only unconsumed input`() = inboxTest {
         assertTrue(enqueue(event("first")))
         val first = turns.receive()
         val consumed = event("consumed")
         assertTrue(enqueue(consumed))
-        assertEquals(SteeringInput.Messages(listOf(consumed)), first.inbox.drain())
+        assertEquals(listOf(consumed), inbox.drain(SESSION).map(InboxItem::chatEvent))
         val pending = event("pending")
         assertTrue(enqueue(pending))
 
@@ -208,8 +195,7 @@ class InboxTest {
         second.finish.complete(Unit)
         awaitConsumers()
 
-        assertFailsWith<IllegalStateException> { first.inbox.drain() }
-        assertEquals(listOf(pending), second.events)
+        assertEquals(listOf(pending), second.items.map(InboxItem::chatEvent))
         assertTrue(turns.tryReceive().isFailure)
         assertEquals(emptyList(), items.pending(SESSION))
     }
@@ -230,16 +216,16 @@ class InboxTest {
             )
         inboxTest(beforeFindSession = { blockSiblingLookup[it]?.invoke() }) {
             assertTrue(enqueue(event("first")))
-            val first = turns.receive()
+            turns.receive()
             val pending = event("pending")
             assertTrue(enqueue(pending))
             inbox.wake(SIBLING)
             try {
                 lookupStarted.await()
 
-                val steered = first.inbox.drain()
+                val steered = inbox.drain(SESSION).map(InboxItem::chatEvent)
 
-                assertEquals(SteeringInput.Messages(listOf(pending)), steered)
+                assertEquals(listOf(pending), steered)
             } finally {
                 finishLookup.countDown()
             }
@@ -249,7 +235,7 @@ class InboxTest {
     @Test
     fun `waking a projectless session preserves its pending input`() = inboxTest {
         val payload = Json.encodeToJsonElement(event("pending"))
-        items.enqueue(HEADLESS, Inbox.CHAT_MESSAGE, payload)
+        items.enqueue(HEADLESS, "chat:Message", payload)
 
         inbox.wake(HEADLESS)
         awaitConsumers()
@@ -260,24 +246,21 @@ class InboxTest {
     }
 
     @Test
-    fun `unsupported event types are rejected before persistence or wake`() = inboxTest {
-        val accepted = inbox.enqueue(SESSION, "other:Event", JsonNull)
+    fun `typed JSON reaches both the initial batch and steering without conversion`() = inboxTest {
+        assertTrue(inbox.enqueue(SESSION, "test:Initial", JsonNull))
+        val turn = turns.receive()
+        val payload = JsonPrimitive("steering input")
+
+        val accepted = inbox.enqueue(SESSION, "test:Steering", payload)
+        val steered = inbox.drain(SESSION)
+        turn.finish.complete(Unit)
         awaitConsumers()
 
-        assertFalse(accepted)
+        assertEquals("test:Initial" to JsonNull, turn.items.single().let { it.type to it.payload })
+        assertTrue(accepted)
+        assertEquals("test:Steering" to payload, steered.single().let { it.type to it.payload })
         assertEquals(emptyList(), items.pending(SESSION))
-        assertEquals(emptyList(), adapterLookups)
-    }
-
-    @Test
-    fun `invalid chat payload fails before persistence or wake`() = inboxTest {
-        assertFailsWith<SerializationException> {
-            inbox.enqueue(SESSION, Inbox.CHAT_MESSAGE, JsonNull)
-        }
-        awaitConsumers()
-
-        assertEquals(emptyList(), items.pending(SESSION))
-        assertEquals(emptyList(), adapterLookups)
+        assertTrue(turns.tryReceive().isFailure)
     }
 
     @Test
@@ -299,7 +282,7 @@ class InboxTest {
 
             assertTrue(acceptance.await())
             val turn = turns.receive()
-            assertEquals(listOf(fresh), turn.events)
+            assertEquals(listOf(fresh), turn.items.map(InboxItem::chatEvent))
             turn.finish.complete(Unit)
             awaitConsumers()
             assertTrue(turns.tryReceive().isFailure)
@@ -327,14 +310,14 @@ class InboxTest {
                     launch(Dispatchers.Default) {
                         start.await()
                         repeat(20) {
-                            consumed += assertIs<SteeringInput.Messages>(turn.inbox.drain()).events
+                            consumed += inbox.drain(SESSION).map(InboxItem::chatEvent)
                         }
                     }
                 start.complete(Unit)
                 producers.joinAll()
                 steering.join()
             }
-            consumed += assertIs<SteeringInput.Messages>(turn.inbox.drain()).events
+            consumed += inbox.drain(SESSION).map(InboxItem::chatEvent)
             turn.finish.complete(Unit)
             awaitConsumers()
 
@@ -401,8 +384,8 @@ class InboxTest {
                     adapterLookups += platform
                     chat
                 },
-            ) { _, events, _, inbox ->
-                val turn = RunningTurn(events, inbox)
+            ) { _, items, _, _ ->
+                val turn = RunningTurn(items)
                 turns.send(turn)
                 turn.finish.await()
                 afterTurn()
@@ -419,7 +402,7 @@ class InboxTest {
         }
 
         suspend fun enqueue(event: ChatMessageEvent, sessionUid: String = SESSION): Boolean =
-            inbox.enqueue(sessionUid, Inbox.CHAT_MESSAGE, Json.encodeToJsonElement(event))
+            inbox.enqueue(sessionUid, "chat:Message", Json.encodeToJsonElement(event))
 
         suspend fun awaitConsumers() = owner.children.toList().joinAll()
 
@@ -427,8 +410,7 @@ class InboxTest {
     }
 
     private data class RunningTurn(
-        val events: List<ChatMessageEvent>,
-        val inbox: SteeringInbox,
+        val items: List<InboxItem>,
         val finish: CompletableDeferred<Unit> = CompletableDeferred(),
     )
 

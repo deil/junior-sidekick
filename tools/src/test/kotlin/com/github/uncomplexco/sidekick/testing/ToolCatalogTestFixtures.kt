@@ -25,7 +25,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
@@ -33,6 +32,7 @@ import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
@@ -148,7 +148,6 @@ class ToolCatalogFixture(
             )
         return ToolExecutionContext(
             turn,
-            chat,
             chat.openTurn(event),
             ReplyAttachmentCollector(
                 conversationId.channelId,
@@ -165,11 +164,11 @@ open class CatalogChat : ChatPlatformAdapter {
     override val platform = ChatPlatform.SLACK
     override val botUsername = "USIDEKICK"
     val output = CatalogOutput()
-    open val turn = ChatTurn(delivery = output, lifecycle = output)
+    open val outputChannel = OutputChannel(delivery = output, lifecycle = output, adapter = this)
 
-    override fun openTurn(event: ChatMessageEvent): ChatTurn = turn
+    override fun openTurn(event: ChatMessageEvent): OutputChannel = outputChannel
 
-    override fun openTurn(destination: ChatDestination): ChatTurn = turn
+    override fun openTurn(destination: ChatDestination): OutputChannel = outputChannel
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,

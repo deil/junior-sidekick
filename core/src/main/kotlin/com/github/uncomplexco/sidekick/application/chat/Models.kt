@@ -8,7 +8,11 @@ data class ChatMessageEvent(
     val channelId: String,
     val threadId: String?,
     val message: IncomingMessage,
-)
+) {
+    companion object {
+        const val INBOX_TYPE = "chat:Message"
+    }
+}
 
 @Serializable
 data class IncomingChatFile(

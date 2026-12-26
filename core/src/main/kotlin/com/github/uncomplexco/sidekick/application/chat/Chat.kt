@@ -9,9 +9,9 @@ interface ChatPlatformAdapter {
     val platform: ChatPlatform
     val botUsername: String
 
-    fun openTurn(event: ChatMessageEvent): ChatTurn
+    fun openTurn(event: ChatMessageEvent): OutputChannel
 
-    fun openTurn(destination: ChatDestination): ChatTurn
+    fun openTurn(destination: ChatDestination): OutputChannel
 
     suspend fun loadHistory(
         event: ChatMessageEvent,
@@ -134,9 +134,10 @@ interface TurnLifecycle {
     suspend fun markFailed(event: ChatMessageEvent)
 }
 
-data class ChatTurn(
+data class OutputChannel(
     val delivery: ResponseDelivery,
     val lifecycle: TurnLifecycle,
+    val adapter: ChatPlatformAdapter?,
 )
 
 sealed interface ChatDestination {

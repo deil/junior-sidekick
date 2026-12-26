@@ -76,7 +76,7 @@ class SubagentProgressRecorder(private val output: CatalogOutput = CatalogOutput
 
 class SubagentProgressChat : CatalogChat() {
     val recorder = SubagentProgressRecorder()
-    override val turn = super.turn.copy(lifecycle = recorder)
+    override val outputChannel = super.outputChannel.copy(lifecycle = recorder)
 }
 
 class FailingSubagentRunner(

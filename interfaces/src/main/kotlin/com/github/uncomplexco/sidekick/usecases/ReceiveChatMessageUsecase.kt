@@ -60,7 +60,7 @@ class ReceiveChatMessageUsecase(
         val enqueued =
             inbox.enqueue(
                 conversationId.lockKey(),
-                Inbox.CHAT_MESSAGE,
+                ChatMessageEvent.INBOX_TYPE,
                 Json.encodeToJsonElement(command.event),
             )
         return if (enqueued) Result.Enqueued(conversationId) else Result.Ignored

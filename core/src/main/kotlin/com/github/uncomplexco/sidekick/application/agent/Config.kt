@@ -92,6 +92,8 @@ class KoogConfig(
             AiModelProfile.ULTRATHINK -> ultrathinkProfile
         }
 
+    fun createOpenRouterExecutor() = openRouterExecutor()
+
     fun openRouterParams(
         profile: LlmProfile,
         conversationId: ConversationId? = null,

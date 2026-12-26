@@ -3,7 +3,6 @@ package com.github.uncomplexco.sidekick.application.agent.koog
 import ai.koog.agents.core.tools.SimpleTool
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.executor.clients.openrouter.OpenRouterParams
-import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
@@ -12,20 +11,18 @@ import ai.koog.serialization.typeToken
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
-import com.github.uncomplexco.sidekick.application.agent.AgentSteering
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.LlmProfile
 import com.github.uncomplexco.sidekick.application.agent.ReasoningEffort
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
-import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.skills.Skill
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
@@ -53,7 +50,6 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
@@ -93,29 +89,17 @@ class SidekickAgentSteeringTest {
                 Message.Assistant("Finished.", ResponseMetaInfo.Empty),
                 beforeResponse = { if (!duringTools) requested = true },
             )
-        val koog = modelConfig(turn.context)
-        val agent = agent(config, koog, store, tools, registry)
+        val koog = modelConfig(turn.context, executor)
         val steering =
-            object : AgentSteering {
+            object : AgentInbox {
                 override fun stopRequested() = requested
 
                 override suspend fun drain(): RecordedTurn? = null
             }
+        val agent = agent(config, koog, store, tools, registry, turn, steering)
 
         // Act
-        val result =
-            mockStatic(
-                    Class.forName("com.github.uncomplexco.sidekick.application.agent.OpenRouterKt")
-                )
-                .use { model ->
-                    model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                    agent.execute(
-                        turn,
-                        mock(ChatPlatformAdapter::class.java),
-                        mock(ChatTurn::class.java),
-                        steering,
-                    )
-                }
+        val result = agent.run(turn.input)
 
         // Assert
         assertIs<TurnExecutionResult.Stopped>(result)
@@ -126,15 +110,16 @@ class SidekickAgentSteeringTest {
         assertEquals(1, executor.prompts.size)
         assertEquals(if (duringTools) 2 else 0, result.stats.usage.toolCallCount)
         assertStoppedHistory(store.load(conversation).koogMessages)
-        assertNextTurnSeesInterruption(agent, sessions, koog, executor, conversation)
+        assertNextTurnSeesInterruption(sessions, executor, conversation) { next ->
+            agent(config, koog, store, tools, registry, next) { null }
+        }
     }
 
     private suspend fun assertNextTurnSeesInterruption(
-        agent: SidekickAgent,
         sessions: SessionManager,
-        koog: KoogConfig,
         executor: QueuedPromptExecutor,
         conversation: ConversationId,
+        agentFor: (RecordedTurn) -> SidekickAgent,
     ) {
         val next =
             sessions.recordIncomingMessages(
@@ -145,20 +130,7 @@ class SidekickAgentSteeringTest {
                 emptyList(),
                 sessions.resolveProjectContext(conversation),
             )
-        val result =
-            mockStatic(
-                    Class.forName("com.github.uncomplexco.sidekick.application.agent.OpenRouterKt")
-                )
-                .use { model ->
-                    model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                    agent.execute(
-                        next,
-                        mock(ChatPlatformAdapter::class.java),
-                        mock(ChatTurn::class.java),
-                    ) {
-                        null
-                    }
-                }
+        val result = agentFor(next).run(next.input)
         assertIs<TurnExecutionResult.Completed>(result)
         val sent = executor.prompts[1].messages
         assertStoppedHistory(sent.dropLast(1))
@@ -216,29 +188,21 @@ class SidekickAgentSteeringTest {
                 toolCall("call-2"),
                 Message.Assistant("Finished.", ResponseMetaInfo.Empty),
             )
-        val koog = modelConfig(turn.context)
-        val agent = agent(config, koog, store, tools, registry)
+        val koog = modelConfig(turn.context, executor)
         var drains = 0
-
-        // Act: replace only the model executor; run the actual agent, tools, memory, and
-        // persistence.
-        mockStatic(Class.forName("com.github.uncomplexco.sidekick.application.agent.OpenRouterKt"))
-            .use { model ->
-                model.`when`<PromptExecutor> { koog.openRouterExecutor() }.thenReturn(executor)
-                agent.execute(
-                    turn,
-                    mock(ChatPlatformAdapter::class.java),
-                    mock(ChatTurn::class.java),
-                ) {
-                    if (drains++ == 0)
-                        sessions.appendIncomingMessages(
-                            turn,
-                            listOf(message("m3", "charlie", withAttachmentAndSkill = true)),
-                            listOf(file()),
-                        )
-                    else null
-                }
+        val agent =
+            agent(config, koog, store, tools, registry, turn) {
+                if (drains++ == 0)
+                    sessions.appendIncomingMessages(
+                        turn,
+                        listOf(message("m3", "charlie", withAttachmentAndSkill = true)),
+                        listOf(file()),
+                    )
+                else null
             }
+
+        // Act
+        agent.run(turn.input)
 
         // Assert
         assertEquals(2, drains)
@@ -306,6 +270,8 @@ class SidekickAgentSteeringTest {
         store: FilesystemConversationStateStore,
         tools: AgentToolCatalog,
         registry: McpServersRegistry,
+        turn: RecordedTurn,
+        inbox: AgentInbox,
     ) =
         SidekickAgent(
             config,
@@ -322,9 +288,12 @@ class SidekickAgentSteeringTest {
             ConversationStateChatHistoryProvider(store),
             TurnCheckpointPersistence(store),
             WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
+            context = turn.context,
+            inbox = inbox,
+            output = mock(OutputChannel::class.java),
         )
 
-    private fun modelConfig(ctx: TurnContext): KoogConfig {
+    private fun modelConfig(ctx: TurnContext, executor: QueuedPromptExecutor): KoogConfig {
         val config = mock(KoogConfig::class.java)
         val profile = LlmProfile("test", "test", ReasoningEffort.LOW)
         `when`(config.profile(ctx.aiModelProfile)).thenReturn(profile)
@@ -332,6 +301,7 @@ class SidekickAgentSteeringTest {
         `when`(config.openRouterParams(profile, ctx.conversation.conversationId))
             .thenReturn(OpenRouterParams())
         `when`(config.maxAgentIterations).thenReturn(20)
+        `when`(config.createOpenRouterExecutor()).thenReturn(executor)
         return config
     }
 

@@ -11,7 +11,7 @@ import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -78,7 +78,7 @@ class HeadlessTaskRunner(
                 )
             val registry =
                 tools.bindDelegate(
-                    ToolExecutionContext(turn, null, HeadlessOutput.turn, attachments) {}
+                    ToolExecutionContext(turn, HeadlessOutput.channel, attachments) {}
                 )
             val koogRunId = RunId(conversationId, runId)
             val sessionUid = koogRunId.sessionId(runId)
@@ -114,7 +114,7 @@ class HeadlessTaskRunner(
     }
 
     private object HeadlessOutput : TurnLifecycle, ResponseDelivery {
-        val turn = ChatTurn(delivery = this, lifecycle = this)
+        val channel = OutputChannel(delivery = this, lifecycle = this, adapter = null)
 
         override fun begin() = Unit
 

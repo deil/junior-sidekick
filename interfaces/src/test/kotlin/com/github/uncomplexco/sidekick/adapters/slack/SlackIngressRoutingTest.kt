@@ -8,10 +8,9 @@ import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChannelKind
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
-import com.github.uncomplexco.sidekick.application.chat.SteeringInput
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -28,6 +27,7 @@ import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.chatEvent
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.slack.api.bolt.response.Response
 import com.slack.api.methods.response.conversations.ConversationsInfoResponse
@@ -36,7 +36,6 @@ import com.slack.api.model.Conversation
 import com.slack.api.model.Message
 import java.nio.file.Path
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -120,7 +119,7 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `a skipped root DM is recorded without starting processing or posting`() {
-        val coordinator = slackTurnCoordinator { _, _, _, _ -> error("No agent call expected") }
+        val coordinator = slackTurnCoordinator { _, _, _ -> error("No agent call expected") }
         val ts = "1700000021.000"
         SlackSubsystemHarness(dir) { conversation, batch, chat, inbox ->
                 coordinator.run(TurnTrigger.Incoming(conversation, batch, chat), inbox)
@@ -151,7 +150,7 @@ class SlackIngressRoutingTest {
         text: String,
     ) {
         SlackSubsystemHarness(dir) { _, events, chat, _ ->
-                chat.openTurn(events.first()).delivery.deliver(AgentResponse("Answer"))
+                chat.openTurn(events.first().chatEvent()).delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val ts = "1700000022.000"
@@ -258,7 +257,7 @@ class SlackIngressRoutingTest {
         publish: (SlackSubsystemHarness) -> Response,
     ) {
         SlackSubsystemHarness(dir) { _, events, chat, _ ->
-                chat.openTurn(events.first()).delivery.deliver(AgentResponse("Answer"))
+                chat.openTurn(events.first().chatEvent()).delivery.deliver(AgentResponse("Answer"))
             }
             .use { slack ->
                 val expectedEnqueues = listOf(messageId)
@@ -702,10 +701,10 @@ class SlackIngressRoutingTest {
         val started = CompletableDeferred<Unit>()
         val allowDrain = CompletableDeferred<Unit>()
         val steered = CompletableDeferred<List<String>>()
-        val coordinator = slackTurnCoordinator { _, _, _, steering ->
+        val coordinator = slackTurnCoordinator { _, _, steering ->
             check(started.complete(Unit)) { "Unexpected second turn" }
             allowDrain.await()
-            steered.complete(checkNotNull(steering.drain()).messages.map { it.id })
+            steered.complete(checkNotNull(steering.drain()).input.map { it.id })
             TurnExecutionResult.Completed(
                 AgentResponse("Answer"),
                 AgentStats("normal", AgentUsageStats()),
@@ -756,7 +755,9 @@ class SlackIngressRoutingTest {
     @Test
     fun `passive bare unsubscribe and don't reply during an active turn steer normally and keep the route`() {
         val steering = SteeringScript()
-        SlackSubsystemHarness(dir) { _, _, _, inbox -> steering.runBatch(inbox) }
+        SlackSubsystemHarness(dir) { session, _, _, inbox ->
+                steering.runBatch(inbox, session.lockKey())
+            }
             .use { slack ->
                 slack.publishAppMention(
                     channel = "C400",
@@ -809,7 +810,9 @@ class SlackIngressRoutingTest {
     @Test
     fun `explicit non-leading unsubscribe while work is pending removes link immediately, keeps prior work, ignores follow-ups, and mention resumes same session`() {
         val steering = SteeringScript()
-        SlackSubsystemHarness(dir) { _, _, _, inbox -> steering.runBatch(inbox) }
+        SlackSubsystemHarness(dir) { session, _, _, inbox ->
+                steering.runBatch(inbox, session.lockKey())
+            }
             .use { slack ->
                 slack.publishAppMention(
                     channel = "C500",
@@ -880,7 +883,7 @@ class SlackIngressRoutingTest {
         val root = "1700000040.000"
         val started = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
-        val coordinator = slackTurnCoordinator { _, _, _, steering ->
+        val coordinator = slackTurnCoordinator { _, _, steering ->
             started.complete(Unit)
             finish.await()
             check(steering.stopRequested())
@@ -939,10 +942,10 @@ class SlackIngressRoutingTest {
         val started = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Boolean>()
         val allowCheck = CompletableDeferred<Unit>()
-        SlackSubsystemHarness(dir) { _, _, _, inbox ->
+        SlackSubsystemHarness(dir) { session, _, _, inbox ->
                 started.complete(Unit)
                 allowCheck.await()
-                finish.complete(inbox.stopRequested())
+                finish.complete(inbox.stopRequested(session.lockKey()))
             }
             .use { slack ->
                 slack.publishAppMention("C500", "1700000040.000", "<@USIDEKICK> start")
@@ -990,8 +993,8 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `Todo uses the active Slack turn and publishes progress in the reply thread`() {
-        val coordinator = slackTurnCoordinator { _, _, chatTurn, _ ->
-            TodoTool(chatTurn.lifecycle)
+        val coordinator = slackTurnCoordinator { _, output, _ ->
+            TodoTool(output.lifecycle)
                 .execute(
                     TodoTool.Args(
                         "Review the change",
@@ -1050,7 +1053,7 @@ class SlackIngressRoutingTest {
     private fun respondingSlack(
         history: CompletableDeferred<List<Pair<String, String>>>
     ): SlackSubsystemHarness {
-        val coordinator = slackTurnCoordinator { turn, _, _, _ ->
+        val coordinator = slackTurnCoordinator { turn, _, _ ->
             history.complete(turn.context.conversation.history.messages.map { it.id to it.text })
             TurnExecutionResult.Completed(
                 AgentResponse("Answer"),
@@ -1086,20 +1089,17 @@ class SlackIngressRoutingTest {
             private set
 
         private val batches =
-            listOf<suspend (SteeringInbox) -> Unit>(
-                    { inbox ->
+            listOf<suspend (Inbox, String) -> Unit>(
+                    { inbox, sessionUid ->
                         turnStarted.complete(Unit)
                         allowDrain.await()
-                        steeredIds =
-                            assertIs<SteeringInput.Messages>(inbox.drain()).events.map {
-                                it.message.id
-                            }
+                        steeredIds = inbox.drain(sessionUid).map { it.chatEvent().message.id }
                     },
-                    {},
+                    { _, _ -> },
                 )
                 .iterator()
 
-        suspend fun runBatch(inbox: SteeringInbox) = batches.next()(inbox)
+        suspend fun runBatch(inbox: Inbox, sessionUid: String) = batches.next()(inbox, sessionUid)
     }
 
     private fun await(signal: CompletableDeferred<Unit>) = runBlocking {

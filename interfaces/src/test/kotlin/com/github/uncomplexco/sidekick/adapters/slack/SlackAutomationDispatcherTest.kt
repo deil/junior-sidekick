@@ -33,7 +33,7 @@ class SlackAutomationDispatcherTest {
     @Test
     fun `posts scheduled reply at the root of the project external channel`() = runTest {
         val fixture = automationFixture(dir, projectExternalRefId = "C999")
-        val config = fixture.config.apply { botUsername = "USIDEKICK" }
+        val config = fixture.config
         fixture.service.create(
             "C123",
             CreateAutomation("Report", null, "Run report", scheduledTrigger("* * * * *", "UTC")),
@@ -51,7 +51,7 @@ class SlackAutomationDispatcherTest {
                 TurnParticipation(config, DeterministicParticipationClassifier()) {
                     error("No classification expected")
                 },
-                { _, _, _, _ ->
+                { _, _, _ ->
                     TurnExecutionResult.Completed(
                         AgentResponse("scheduled result"),
                         AgentStats("normal", AgentUsageStats()),

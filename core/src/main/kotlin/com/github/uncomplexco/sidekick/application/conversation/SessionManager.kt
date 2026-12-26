@@ -83,7 +83,7 @@ class SessionManager(
                         headless = headless,
                         chatSource = chatSource,
                     ),
-                messages = messages,
+                input = messages,
             )
         }
 
@@ -95,7 +95,7 @@ class SessionManager(
         val conversationId = turn.context.conversation.conversationId
         return store.withSessionLock(conversationId) {
             val state = store.load(conversationId)
-            val allMessages = turn.messages.toMutableList()
+            val allMessages = turn.input.toMutableList()
             upsertFiles(state.files, files.map { it.toSessionFileRef() })
             messages.forEach {
                 upsertMessage(state.messages, it)
@@ -104,7 +104,7 @@ class SessionManager(
             store.save(conversationId, state)
 
             turn.copy(
-                messages = allMessages,
+                input = allMessages,
                 context =
                     turn.context.copy(
                         lastMessageId = allMessages.asReversed().maxBy { it.createdAtMs }.id,

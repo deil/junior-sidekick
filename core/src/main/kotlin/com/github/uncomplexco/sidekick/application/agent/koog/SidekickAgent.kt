@@ -17,30 +17,27 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.agent.AgentSteering
-import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
-import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.ChatTurn
+import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachmentCollector
+import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.application.turn.resolveRequester
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import java.nio.file.Path
 import org.slf4j.LoggerFactory
-import org.springframework.stereotype.Component
 
 private val log = LoggerFactory.getLogger(SidekickAgent::class.java)
 
@@ -59,7 +56,6 @@ interface ConnectedMcpServer {
     suspend fun close()
 }
 
-@Component
 class SidekickAgent(
     private val config: AgentConfig,
     private val koogConfig: KoogConfig,
@@ -70,15 +66,13 @@ class SidekickAgent(
     private val chatHistoryProvider: ChatHistoryProvider,
     private val checkpointPersistence: TurnCheckpointPersistence,
     private val filesystems: WorkspaceFilesystemFactory,
-) : AgentTurnExecutor {
-    override suspend fun execute(
-        turn: RecordedTurn,
-        chat: ChatPlatformAdapter,
-        chatTurn: ChatTurn,
-        steer: AgentSteering,
-    ): TurnExecutionResult {
-        val ctx = turn.context
-        val requester = resolveRequester(turn.messages)
+    private val context: TurnContext,
+    private val inbox: AgentInbox,
+    private val output: OutputChannel,
+) {
+    suspend fun run(input: List<SessionMessage>): TurnExecutionResult {
+        val ctx = context
+        val requester = resolveRequester(input)
         var usage = AgentUsageStats()
 
         val mcpServers =
@@ -98,23 +92,23 @@ class SidekickAgent(
         try {
             val toolRegistry =
                 toolCatalog.bindOrchestrator(
-                    ToolExecutionContext(ctxWithMcp, chat, chatTurn, replyAttachments) {
+                    ToolExecutionContext(ctxWithMcp, output, replyAttachments) {
                         usage += it
                     }
                 )
             val aiModelProfile = koogConfig.profile(ctx.aiModelProfile)
 
-            val seenMessages = turn.messages.map { it.id }.toMutableSet()
+            val seenMessages = input.map { it.id }.toMutableSet()
             val agent =
                 AIAgent(
                     strategy =
-                        sidekickStrategy(stopRequested = steer::stopRequested) {
-                            val updated = steer.drain()
+                        sidekickStrategy(stopRequested = inbox::stopRequested) {
+                            val updated = inbox.drain()
                             if (updated == null) emptyList()
                             else {
                                 ctxWithMcp.lastMessageId = updated.context.lastMessageId
                                 ctxWithMcp.sessionFiles = updated.context.sessionFiles
-                                updated.messages
+                                updated.input
                                     .filter { seenMessages.add(it.id) }
                                     .map {
                                         turnPromptBuilder.buildSessionTurnPrompt(
@@ -126,7 +120,7 @@ class SidekickAgent(
                                     }
                             }
                         },
-                    promptExecutor = koogConfig.openRouterExecutor(),
+                    promptExecutor = koogConfig.createOpenRouterExecutor(),
                     agentConfig =
                         AIAgentConfig(
                             prompt =
@@ -199,8 +193,8 @@ class SidekickAgent(
                     }
                 }
 
-            val input = turnPromptBuilder.buildSessionTurnPrompts(turn.messages, ctxWithMcp)
-            val outcome = agent.run(input, ctx.conversation.conversationId.lockKey())
+            val prompts = turnPromptBuilder.buildSessionTurnPrompts(input, ctxWithMcp)
+            val outcome = agent.run(prompts, ctx.conversation.conversationId.lockKey())
             val stats = AgentStats(profileName = ctx.aiModelProfile.name.lowercase(), usage = usage)
             if (outcome == AgentOutcome.Stopped) {
                 replyAttachments.clear()
