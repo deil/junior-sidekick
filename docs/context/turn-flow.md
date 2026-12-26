@@ -92,7 +92,7 @@ Turn processing
   +-- Respond
         |
         v
-       AgentExecutor.execute
+       TurnCoordinator calls AgentTurnExecutor.execute
         |
         +-- success: Koog returns reply text
         |     |
@@ -184,17 +184,21 @@ Based on `agent.participation.provider`, Sidekick picks up one of the following:
 
 ### Agent turn
 
-`AgentExecutor.execute` receives a `RecordedTurn` and the chat adapter.
+`TurnCoordinator` calls `AgentTurnExecutor.execute(turn, output, inbox)` once per responding chat turn or automation run. A skipped turn creates no agent. The production implementation, `KoogAgentTurnExecutor`, constructs a fresh `SidekickAgent` with the turn context, `AgentInbox`, and `OutputChannel`. The output holds the shared adapter, delivery, and lifecycle for this execution.
+
+`agent.run(turn.input)` starts execution with the batch that triggered the turn. `RecordedTurn.input` contains only inputs consumed by this turn and grows as `AgentInbox` supplies steering. Earlier messages live in `turn.context.conversation.history`.
 
 Each batch message becomes a separate Koog user message with its author, attachments, and skill invocation. All are appended before one model request. Shared context appears only in the first user message. A single-author batch includes requester metadata there; multi-author batches omit it and use a null MCP execution identity. One agent run processes the full batch.
 
 ### Steering during execution
 
-After a complete tool batch, the strategy drains pending session input through the turn's `SteeringInbox`, appends all tool results followed by new user messages, and requests the next model response. An empty drain leaves the session consumer in place. `SteeringInbox` expires when the turn handler exits. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
+After a complete tool batch, the strategy takes pending input through `AgentInbox`, appends all tool results followed by new user messages, and requests the next model response. An empty drain leaves the session consumer in place. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
 
-The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens a `ChatTurn` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
+The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens an `OutputChannel` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
 
-`TurnCoordinator` prepares each steering message's files and skill invocation, records it through `SessionManager.appendIncomingMessages` under the existing turn ID, and adds processing reactions. Steering bypasses participation classification, including deterministic checks; subscription-command semantics are not separately implemented for steering.
+`TurnCoordinator` checks `inbox.stopRequested(sessionUid)` at the agent's checkpoints and takes steering input through `inbox.drain(sessionUid)`. It decodes `chat:Message` items on both paths. A nonempty steering batch produces an updated `RecordedTurn`.
+
+For each steering message, the coordinator prepares files and skill invocation, records the message through `SessionManager.appendIncomingMessages` under the existing turn ID, and adds processing reactions. Steering bypasses participation classification, including deterministic checks; subscription-command semantics are not separately implemented for steering.
 
 The requester identity and MCP connections remain those of the initial batch. New user prompts omit shared context and requester metadata. Tools keep the same `TurnContext` instance, with its live `lastMessageId` and `sessionFiles` refreshed before the next model request. Successful reply recording and agent-failure outcomes include every consumed input, and lifecycle reactions cover them all. Usage is still counted once per completed turn.
 
@@ -204,9 +208,13 @@ Session intelligence level is per conversation and defaults to `normal`. The `en
 
 ### Session Inbox
 
-Production chat ingress submits `chat:Message` items to `Inbox` by session UID. The Inbox stores the serialized `ChatMessageEvent`, including the original nullable thread ID. `enqueue` persists before waking the session; `wake` also handles input already in storage. Constructing the Inbox does not replay pending input.
+The Inbox passes `List<InboxItem>` to the turn handler for the initial batch and returns the same type from `drain(sessionUid)` for steering. Each item carries a type tag and JSON payload. Production ingress submits only `chat:Message` items by session UID, with a serialized `ChatMessageEvent` that preserves the original nullable thread ID; turns still process only chat messages.
 
-The Inbox looks up the session by UID, its Project by numeric ID, and the Project's shared chat adapter before draining for a turn. Pending items stay in storage if it cannot resolve an adapter. Each session has one consumer, and the turn's steering inbox expires when the handler exits. `requestStop` does nothing if no consumer is registered. It discards pending items for a registered consumer, including before its first dispatch, and rejects further input while a stopped handler finishes.
+`TurnCoordinator` decodes each item independently. It logs a warning and skips unsupported event types and malformed chat payloads. Valid messages retain their enqueue order, and the first valid message sets the destination. If none remain, an incoming batch starts no turn and a steering drain leaves the running turn unchanged.
+
+`enqueue` persists before waking the session; `wake` also handles input already in storage. Constructing the Inbox does not replay pending input.
+
+The Inbox looks up the session by UID, its Project by numeric ID, and the Project's shared chat adapter before draining for a turn. Pending items stay in storage if it cannot resolve an adapter. Each session has at most one consumer and at most one active turn handler. `requestStop` does nothing if no consumer is registered. It discards pending items for a registered consumer, including before its first dispatch, and rejects further input while a stopped handler finishes.
 
 ### Stop
 

@@ -9,6 +9,7 @@ Hierarchical index of project context documentation for future-us and AI agents.
 ## Core. Do not proceed until you read these files.
 
 - [terminology.md](terminology.md) – Sidekick terms for chat as session UI, headless sessions, subscriptions, turns, and Stop; read for naming and session-to-chat cardinality.
+- [invariants.md](invariants.md) – Session and turn guarantees, why they matter, and how Sidekick enforces them; read before changing admission, Inbox ownership, execution, steering, delivery, or Stop.
 - [practices.md](practices.md) – Core architectural and implementation practices for Kotlin/Spring backend code, chat adapters, use cases, sessions, turns, and tests; read for coding patterns.
 
 ## Domain Specs. Read these files based on relevance to current task or user's request.
