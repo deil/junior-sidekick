@@ -4,7 +4,8 @@ import com.github.uncomplexco.sidekick.application.core.Session
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import java.time.Instant
 
-class InMemorySessionsRepository : SessionsRepository {
+class InMemorySessionsRepository(private val beforeFindByUid: (String) -> Unit = {}) :
+    SessionsRepository {
     private val sessions = mutableMapOf<String, Session>()
 
     @Synchronized
@@ -24,5 +25,8 @@ class InMemorySessionsRepository : SessionsRepository {
         return true
     }
 
-    @Synchronized override fun findByUid(uid: String): Session? = sessions[uid]
+    override fun findByUid(uid: String): Session? {
+        beforeFindByUid(uid)
+        return synchronized(this) { sessions[uid] }
+    }
 }

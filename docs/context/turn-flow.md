@@ -202,6 +202,14 @@ The OpenRouter client is wrapped with Koog `RetryingLLMClient` using `RetryConfi
 
 Session intelligence level is per conversation and defaults to `normal`. The `enableTokenmaxxin` system tool switches the current conversation between `normal` and `ultrathink`; the selected intelligence level applies when future turns initialize Koog.
 
+### Session Inbox
+
+The core `Inbox` accepts `chat:Message` items by session UID. It stores the serialized `ChatMessageEvent`, including the original nullable thread ID. `enqueue` persists before waking the session; `wake` also handles input already in storage. Constructing the Inbox does not replay pending input.
+
+The Inbox looks up the session by UID, its Project by numeric ID, and the Project's shared chat adapter before draining for a turn. Pending items stay in storage if it cannot resolve an adapter. Each session has one consumer, and the turn's steering inbox expires when the handler exits. `requestStop` does nothing if no consumer is registered. It discards pending items for a registered consumer, including before its first dispatch, and rejects further input while a stopped handler finishes.
+
+Production chat ingress uses the legacy queue described above.
+
 ### Stop
 
 **Stop interrupts current work so the user can redirect Sidekick.** The click and transport ACK mean only that a stop was requested. Stop does not wake an idle session or change its subscriptions. See [Slack's Stop UI and event](interfaces/slack/slack.md#agent-sessions-and-stop).
