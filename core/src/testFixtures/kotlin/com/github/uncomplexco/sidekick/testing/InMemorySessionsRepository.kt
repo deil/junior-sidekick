@@ -24,5 +24,5 @@ class InMemorySessionsRepository : SessionsRepository {
         return true
     }
 
-    @Synchronized fun findByUid(uid: String): Session? = sessions[uid]
+    @Synchronized override fun findByUid(uid: String): Session? = sessions[uid]
 }

@@ -657,33 +657,40 @@ class ChatSessionPersistenceTest {
         }
 
     @Test
-    fun `a later message retries missing channel details even with an existing SQLite session`() =
+    fun `a later message retries missing channel details and creates a session for the project`() =
         runBlocking {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
             val channelLookups = ArrayDeque(listOf(null, channelDetails))
             val chat = StubChatAdapter(channelLookup = { channelLookups.removeFirst() })
             val ingress = fixture.replyingIngress(chat)
-            val existing =
-                fixture.persistence.sessions.insert("channel:thread", null, Instant.EPOCH)
             val failed = ingress.run(firstMention(ChatPlatform.SLACK, chat))
             val projectAfterFailure = fixture.committedProject()
+            val sessionsAfterFailure = fixture.persistence.committedSessions()
+            val routesAfterFailure = fixture.subscribedUids()
 
-            ingress.run(
-                threadInput(
-                    ChatPlatform.SLACK,
-                    chat,
-                    "retry",
-                    "Continue",
-                    IncomingMessageType.EXPLICIT_MENTION,
+            val retry =
+                ingress.run(
+                    threadInput(
+                        ChatPlatform.SLACK,
+                        chat,
+                        "retry",
+                        "Continue",
+                        IncomingMessageType.EXPLICIT_MENTION,
+                    )
                 )
-            )
 
             assertEquals(ReceiveChatMessageUsecase.Result.ProjectDiscoveryFailed, failed)
             assertNull(projectAfterFailure)
+            assertTrue(sessionsAfterFailure.isEmpty())
+            assertTrue(routesAfterFailure.isEmpty())
+            assertEquals(ReceiveChatMessageUsecase.Result.Enqueued(thread), retry)
             assertEquals(listOf("channel", "channel"), chat.requestedProjects)
-            assertEquals("support", assertNotNull(fixture.committedProject()).name)
-            assertEquals(listOf(existing), fixture.persistence.committedSessions())
-            assertEquals(setOf(existing.uid), fixture.subscribedUids())
+            val project = assertNotNull(fixture.committedProject())
+            val session = fixture.persistence.committedSessions().single()
+            assertEquals("support", project.name)
+            assertEquals("channel:thread", session.uid)
+            assertEquals(assertNotNull(project.id), session.projectId)
+            assertEquals(setOf("channel:thread"), fixture.subscribedUids())
             assertEquals(listOf("retry"), fixture.userMessageIds(thread))
             assertEquals(listOf("Answer"), chat.replies)
         }

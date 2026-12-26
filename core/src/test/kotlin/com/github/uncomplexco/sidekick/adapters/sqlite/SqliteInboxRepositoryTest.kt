@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.sqlite.SQLiteDataSource
 
-class SqliteInboxTest {
+class SqliteInboxRepositoryTest {
     @TempDir lateinit var dir: Path
 
     private val configuration = SqliteConfiguration()
@@ -31,7 +31,7 @@ class SqliteInboxTest {
     private val sessions by lazy { SqliteSessionsRepository(jdbc) }
 
     private fun inbox(dataSource: SQLiteDataSource = source) =
-        SqliteInbox(
+        SqliteInboxRepository(
             configuration.sidekickJdbcClient(dataSource),
             configuration.sidekickTransactions(dataSource),
         )

@@ -1,7 +1,7 @@
 package com.github.uncomplexco.sidekick.adapters.sqlite
 
-import com.github.uncomplexco.sidekick.ports.Inbox
 import com.github.uncomplexco.sidekick.ports.InboxItem
+import com.github.uncomplexco.sidekick.ports.InboxRepository
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,10 +12,10 @@ import org.springframework.stereotype.Repository
 import org.springframework.transaction.support.TransactionTemplate
 
 @Repository
-class SqliteInbox(
+class SqliteInboxRepository(
     private val sidekickJdbcClient: JdbcClient,
     private val sidekickTransactions: TransactionTemplate,
-) : Inbox {
+) : InboxRepository {
     override suspend fun enqueue(sessionUid: String, type: String, payload: JsonElement) {
         withContext(Dispatchers.IO) {
             val inserted =

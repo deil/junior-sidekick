@@ -3,7 +3,7 @@ package com.github.uncomplexco.sidekick.ports
 import java.time.Instant
 import kotlinx.serialization.json.JsonElement
 
-interface Inbox {
+interface InboxRepository {
     /** Adds an item to an existing session. Throws if the session UID is unknown. */
     suspend fun enqueue(sessionUid: String, type: String, payload: JsonElement)
 

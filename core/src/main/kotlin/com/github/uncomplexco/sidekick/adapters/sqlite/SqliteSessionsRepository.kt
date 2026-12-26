@@ -8,6 +8,21 @@ import org.springframework.stereotype.Repository
 
 @Repository
 class SqliteSessionsRepository(private val sidekickJdbcClient: JdbcClient) : SessionsRepository {
+    override fun findByUid(uid: String): Session? =
+        sidekickJdbcClient
+            .sql("SELECT id, uid, project_id, started_at FROM sessions WHERE uid = ?")
+            .param(uid)
+            .query { row, _ ->
+                Session(
+                    id = row.getLong("id"),
+                    uid = row.getString("uid"),
+                    projectId = row.getLong("project_id").takeUnless { row.wasNull() },
+                    startedAt = Instant.parse(row.getString("started_at")),
+                )
+            }
+            .optional()
+            .orElse(null)
+
     override fun insert(uid: String, projectId: Long?, startedAt: Instant): Session {
         val id =
             sidekickJdbcClient
