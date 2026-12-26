@@ -190,7 +190,7 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 ### Steering during execution
 
-After a complete tool batch, the strategy drains pending input for the session through the active queue inbox, appends all tool results followed by new user messages, and requests the next model response. Draining an empty inbox never releases queue ownership. The inbox expires when the turn handler exits. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
+After a complete tool batch, the strategy drains pending session input through the turn's `SteeringInbox`, appends all tool results followed by new user messages, and requests the next model response. An empty drain leaves the session consumer in place. `SteeringInbox` expires when the turn handler exits. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
 
 The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens a `ChatTurn` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
 
@@ -234,7 +234,7 @@ When participation returns `Skip`, `SessionManager.markMessagesSkipped` records 
 
 A session is durable continuity. A turn is a single work unit.
 
-The turn boundary starts after `ReceiveChatMessageUsecase.execute()` enqueues an admitted message and the queue dispatches a batch. It ends after one of:
+The turn boundary starts when the session Inbox dispatches an admitted batch. It ends after one of:
 
 - `SessionManager.recordAssistantReply`
 - `SessionManager.markMessagesSkipped`

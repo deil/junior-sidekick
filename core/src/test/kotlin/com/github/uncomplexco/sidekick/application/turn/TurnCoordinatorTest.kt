@@ -20,7 +20,6 @@ import com.github.uncomplexco.sidekick.application.chat.ChatTurn
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageQueue
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SteeringInbox
@@ -40,12 +39,10 @@ import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
-import com.github.uncomplexco.sidekick.testing.InMemoryIncomingMessagesRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
-import com.github.uncomplexco.sidekick.testing.incomingMessageQueue
 import com.github.uncomplexco.sidekick.testing.testAutomation
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
@@ -75,24 +72,6 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verifyNoInteractions
 
 class TurnCoordinatorTest {
-    private fun testQueue(
-        scope: SidekickCoroutineScope,
-        coordinator: TurnCoordinator,
-        chat: ChatPlatformAdapter,
-    ) = incomingMessageQueue(scope, coordinator, InMemoryIncomingMessagesRepository(), chat)
-
-    private suspend fun IncomingMessageQueue.enqueue(
-        chatId: ChatConversationId,
-        session: ConversationId,
-        message: IncomingMessage,
-    ) =
-        enqueue(
-            chatId,
-            session,
-            message,
-            chatId.platform,
-        )
-
     private fun events(id: ChatConversationId, messages: List<IncomingMessage>) = messages.map {
         ChatMessageEvent(id.channelId, id.threadId, it)
     }
@@ -294,7 +273,8 @@ class TurnCoordinatorTest {
                             StubSkillsCatalog(),
                         )
                     val conversation = ConversationId("C123", "thread")
-                    val inbox = testInbox(this, coordinator, chat, conversation)
+                    val inbox =
+                        testInbox(SidekickCoroutineScope(this), coordinator, chat, conversation)
                     assertTrue(inbox.enqueue(conversation, incoming(1)))
                     started.await()
                     assertTrue(inbox.enqueue(conversation, incoming(2)))
@@ -386,7 +366,12 @@ class TurnCoordinatorTest {
                         )
                     val conversation = ConversationId("C123", "thread")
                     val inbox =
-                        testInbox(this, coordinator, chat(replies, mutableListOf()), conversation)
+                        testInbox(
+                            SidekickCoroutineScope(this),
+                            coordinator,
+                            chat(replies, mutableListOf()),
+                            conversation,
+                        )
                     assertTrue(inbox.enqueue(conversation, incoming(1)))
                     started.await()
                     assertTrue(inbox.enqueue(conversation, incoming(2)))
@@ -417,37 +402,44 @@ class TurnCoordinatorTest {
     }
 
     private fun testInbox(
-        scope: CoroutineScope,
+        scope: SidekickCoroutineScope,
         coordinator: TurnCoordinator,
         chat: ChatPlatformAdapter,
-        conversation: ConversationId,
+        vararg conversations: ConversationId,
     ): Inbox {
         val projects = InMemoryProjectsRepository()
         projects.addIfAbsent(
-            Project("project", chat.platform, "Project", conversation.channelId, Instant.EPOCH)
+            Project(
+                "project",
+                chat.platform,
+                "Project",
+                conversations.first().channelId,
+                Instant.EPOCH,
+            )
         )
+        val projectId = checkNotNull(projects.findByUid("project")?.id)
         val sessions = InMemorySessionsRepository()
-        sessions.insert(
-            conversation.lockKey(),
-            checkNotNull(projects.findByUid("project")?.id),
-            Instant.EPOCH,
-        )
+        conversations.forEach { sessions.insert(it.lockKey(), projectId, Instant.EPOCH) }
         return Inbox(
-            SidekickCoroutineScope(scope),
+            scope,
             InMemoryInboxRepository(sessions),
             sessions,
             projects,
-            findChat = { chat },
+            findChat = mapOf(chat.platform to chat)::get,
         ) { id, batch, adapter, steering ->
             coordinator.run(TurnTrigger.Incoming(id, batch, adapter), steering)
         }
     }
 
-    private suspend fun Inbox.enqueue(id: ConversationId, message: IncomingMessage): Boolean =
+    private suspend fun Inbox.enqueue(
+        id: ConversationId,
+        message: IncomingMessage,
+        source: ChatConversationId = ChatConversationId(id.channelId, id.threadId),
+    ): Boolean =
         enqueue(
             id.lockKey(),
             Inbox.CHAT_MESSAGE,
-            Json.encodeToJsonElement(ChatMessageEvent(id.channelId, id.threadId, message)),
+            Json.encodeToJsonElement(ChatMessageEvent(source.channelId, source.threadId, message)),
         )
 
     @Nested
@@ -483,13 +475,13 @@ class TurnCoordinatorTest {
                 val second = incoming(2).copy(type = trigger)
                 val job = SupervisorJob()
                 SidekickCoroutineScope(CoroutineScope(job)).use { scope ->
-                    val queue = testQueue(scope, coordinator, chat)
-                    queue.enqueue(dm, session, first)
+                    val inbox = testInbox(scope, coordinator, chat, session)
+                    assertTrue(inbox.enqueue(session, first, dm))
                     started.await()
 
                     // Act
-                    queue.enqueue(thread, session, third)
-                    queue.enqueue(thread, session, second)
+                    assertTrue(inbox.enqueue(session, third, thread))
+                    assertTrue(inbox.enqueue(session, second, thread))
                     drain.complete(Unit)
                     val steered = recorded.await()
                     job.children.toList().forEach { it.join() }
@@ -557,18 +549,17 @@ class TurnCoordinatorTest {
                         onCompleted = { if (it.id == "m4") completed.complete(Unit) },
                     )
                 SidekickCoroutineScope().use { scope ->
-                    val queue = testQueue(scope, coordinator, chat)
-                    val conversation = ChatConversationId("C123", "thread")
                     val sessionId = ConversationId("C123", "thread")
+                    val inbox = testInbox(scope, coordinator, chat, sessionId)
 
                     // Act
-                    queue.enqueue(conversation, sessionId, incoming(1))
+                    assertTrue(inbox.enqueue(sessionId, incoming(1)))
                     val initial = started.receive()
-                    steeringMessages().forEach { queue.enqueue(conversation, sessionId, it) }
+                    steeringMessages().forEach { assertTrue(inbox.enqueue(sessionId, it)) }
                     drain.complete(Unit)
                     val steered = updated.receive()
                     assertSteeredInput(initial, steered)
-                    queue.enqueue(conversation, sessionId, incoming(4))
+                    assertTrue(inbox.enqueue(sessionId, incoming(4)))
                     finish.complete(Unit)
                     assertEquals(listOf("m4"), started.receive().messages.map { it.id })
                     completed.await()
@@ -979,7 +970,7 @@ class TurnCoordinatorTest {
     }
 
     @Nested
-    inner class QueueBatching {
+    inner class InboxBatching {
         @Test
         fun `blocked conversation does not prevent another conversation from completing`() =
             runBlocking {
@@ -988,6 +979,8 @@ class TurnCoordinatorTest {
                     val config = config()
                     val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
                     val sessions = conversationManager(config, store)
+                    val blocked = ConversationId("C123", "blocked")
+                    val other = ConversationId("C123", "other")
                     val started = CompletableDeferred<Unit>()
                     val release = CompletableDeferred<Unit>()
                     val otherCompleted = CompletableDeferred<Unit>()
@@ -1015,31 +1008,23 @@ class TurnCoordinatorTest {
                                 mutableListOf(),
                                 onCompleted = { completion.getValue(it.id).complete(Unit) },
                             )
-                        val queue = testQueue(scope, coordinator, chat)
+                        val inbox = testInbox(scope, coordinator, chat, blocked, other)
 
                         // Act
-                        queue.enqueue(
-                            ChatConversationId("C123", "blocked"),
-                            ConversationId("C123", "blocked"),
-                            incoming(1),
-                        )
+                        assertTrue(inbox.enqueue(blocked, incoming(1)))
                         started.await()
-                        queue.enqueue(
-                            ChatConversationId("C123", "other"),
-                            ConversationId("C123", "other"),
-                            incoming(2),
-                        )
+                        assertTrue(inbox.enqueue(other, incoming(2)))
                         otherCompleted.await()
 
                         // Assert
                         val otherMessage =
-                            store.load(ConversationId("C123", "other")).messages.first {
+                            store.load(other).messages.first {
                                 it.id == "m2"
                             }
                         assertEquals(true, otherMessage.replied)
                         assertEquals(
                             null,
-                            store.load(ConversationId("C123", "blocked")).messages.single().replied,
+                            store.load(blocked).messages.single().replied,
                         )
                         release.complete(Unit)
                         blockedCompleted.await()
@@ -1076,19 +1061,18 @@ class TurnCoordinatorTest {
                             mutableListOf(),
                             onCompleted = { if (it.id == "m4") completed.complete(Unit) },
                         )
-                    val conversation = ChatConversationId("C123", "thread")
                     val sessionId = ConversationId("C123", "thread")
                     SidekickCoroutineScope().use { scope ->
-                        val queue = testQueue(scope, coordinator, chat)
+                        val inbox = testInbox(scope, coordinator, chat, sessionId)
 
                         // Act / Assert
-                        queue.enqueue(conversation, sessionId, incoming(1))
+                        assertTrue(inbox.enqueue(sessionId, incoming(1)))
                         assertEquals(listOf("m1"), observed.receive())
-                        queue.enqueue(conversation, sessionId, incoming(2))
-                        queue.enqueue(conversation, sessionId, incoming(3))
+                        assertTrue(inbox.enqueue(sessionId, incoming(2)))
+                        assertTrue(inbox.enqueue(sessionId, incoming(3)))
                         proceed.send(Unit)
                         assertEquals(listOf("m2", "m3"), observed.receive())
-                        queue.enqueue(conversation, sessionId, incoming(4))
+                        assertTrue(inbox.enqueue(sessionId, incoming(4)))
                         proceed.send(Unit)
                         assertEquals(listOf("m4"), observed.receive())
                         proceed.send(Unit)

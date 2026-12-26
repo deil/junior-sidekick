@@ -1,6 +1,6 @@
 # Turn batching design
 
-Status: implemented.
+Status: implemented. See [Turn Flow](../context/turn-flow.md#session-inbox) for current admission, storage, and dispatch.
 
 ## Problem and goal
 
@@ -38,7 +38,7 @@ flowchart TD
     L --> B
 ```
 
-Successful turn completion includes delivery and persistence. The existing queue keys stay unchanged. Separate unthreaded Slack DM conversations remain separate.
+Successful turn completion includes delivery and persistence. Separate Slack DM roots run in separate sessions.
 
 The queue drains a batch and waits for `TurnCoordinator.run()` to return. The coordinator processes that batch as one turn:
 
@@ -47,11 +47,11 @@ Before: drain [m1, m2, m3] → turn(m1) → turn(m2) → turn(m3)
 Now:    drain [m1, m2, m3] → turn([m1, m2, m3])
 ```
 
-`TurnCoordinator` calls `processIncoming` once with the drained message list. Queue keys remain unchanged.
+`TurnCoordinator` calls `processIncoming` once with the drained message list.
 
-### Consumer ownership: `IncomingMessageQueue`
+### Consumer ownership
 
-`IncomingMessageQueue` owns serialization directly. Each queue entry holds pending messages and the original delivery context. The batch handler is supplied once at construction; production delegates to `TurnCoordinator`, while tests use a gated handler. An empty backlog does not imply an idle key.
+`Inbox` serializes work by session UID and persists pending input. The first event sets the turn's delivery context. An empty backlog does not imply an idle session.
 
 ```text
 Absent -- enqueue --> Owned(backlog)
@@ -65,7 +65,7 @@ Enqueue, steering drains, batch-handle expiration, and empty-backlog ownership r
 
 Each handler receives a `SteeringInbox` valid only for that invocation. Its `drain()` takes pending messages in enqueue order and never releases ownership. A local active flag is cleared in the handler's `finally` block under the queue lock, so an expired inbox cannot consume later input. Consumer completion removes only its own entry, never a replacement consumer's entry.
 
-Ordinary handler failures expire the inbox and continue with pending input; consumed input is not replayed. Scope shutdown expires inboxes and releases ownership. The queue remains in-memory, without durable message recovery.
+Ordinary handler failures expire the steering inbox and continue with pending input; consumed input is not replayed. Scope shutdown expires steering inboxes and releases ownership. Inbox construction does not replay stored input.
 
 Production passes the inbox through `TurnCoordinator` to `SidekickAgent`. After a complete tool batch, Koog appends every tool result, consumes pending input, appends each new input as a separate user message, and makes the next model request. Initial and final-text responses do not trigger drains. Steering does not cancel tools or undo side effects. Subscription-command semantics remain undecided; steered input bypasses both deterministic and LLM participation classification.
 
@@ -73,7 +73,7 @@ Production passes the inbox through `TurnCoordinator` to `SidekickAgent`. After 
 
 Requester and MCP execution identity are resolved from the initial batch only and remain fixed throughout the turn. Steering prompts contain the new author's instruction, attachments, and explicit skill invocation, without repeating shared context or requester metadata. Tools retain their `TurnContext` object; the agent refreshes its `lastMessageId` and `sessionFiles` before the next model request.
 
-`IncomingMessageQueueDrainTest` exercises the queue directly, without the Sidekick agent pipeline: empty drains, ordered/exactly-once consumption, key isolation, expired inboxes, delivery context across ownership changes, handler failure, scope cancellation, concurrent producers, and enqueue racing with turn completion.
+`InboxTest` exercises session consumer ownership and steering without the Sidekick agent pipeline.
 
 ## Admission: `TurnAdmission`
 
@@ -290,7 +290,7 @@ Paths below omit the shared `src/main/kotlin/com/github/uncomplexco/sidekick/` p
 
 | Topic | Files |
 |---|---|
-| Queue and orchestration | `core/application/chat/IncomingMessageQueue.kt`, `core/application/turn/TurnCoordinator.kt` |
+| Inbox and orchestration | `core/application/chat/Inbox.kt`, `core/application/turn/TurnCoordinator.kt` |
 | Admission | `core/application/turn/TurnAdmission.kt` |
 | Turn input | `core/application/turn/TurnContext.kt` |
 | Recording and completion | `core/application/conversation/SessionManager.kt` |

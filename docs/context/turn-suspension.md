@@ -20,7 +20,7 @@ Suspension is durable checkpoint-and-exit, not a sleeping coroutine.
 
 There is no live `AIAgent`, `AIAgentContext`, stack, coroutine, MCP connection, or chat adapter retained while a turn is suspended. Sidekick ends the current execution. On resume it creates a fresh agent execution, restores serialized Koog graph state, and continues after the last successfully checkpointed node.
 
-This distinction matters because OAuth is controlled by a human and may never complete. Keeping a coroutine alive would be vulnerable to process restarts, retain turn-local resources indefinitely, and occupy the session's in-memory queue.
+This distinction matters because OAuth is controlled by a human and may never complete. Keeping a coroutine alive would be vulnerable to process restarts, retain turn-local resources indefinitely, and keep the session Inbox consumer busy.
 
 ## Koog persistence
 
@@ -180,7 +180,7 @@ These concepts belong in application/session modules. Spring controllers, Slack 
 
 ### Keep the coroutine suspended
 
-Rejected because it is not durable across process failure or deployment, retains resources for an unbounded human delay, and blocks an in-memory queue rather than representing session state.
+Rejected because it is not durable across process failure or deployment, retains resources for an unbounded human delay, and keeps the Inbox consumer busy.
 
 ### Throw directly from the OAuth tool
 
@@ -204,7 +204,7 @@ Rejected because stale suspended work should not spontaneously produce a reply. 
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/agent/koog/SidekickAgent.kt` - current Koog graph and agent construction.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/agent/koog/ConversationStateChatHistoryProvider.kt` - durable Koog chat history for completed turns.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/conversation/Models.kt` - current session and turn statistics state.
-- `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/chat/IncomingMessageQueue.kt` - current in-memory session message scheduling.
+- [Session Inbox](turn-flow.md#session-inbox) - current session input storage and dispatch.
 - `tools/src/main/kotlin/com/github/uncomplexco/sidekick/application/tools/mcp/McpOAuth.kt` - current global MCP OAuth state.
 - `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/adapters/mcp/McpOAuthController.kt` - current OAuth callback adapter.
 - [Koog agent persistence](https://docs.koog.ai/features/agent-persistence/) - checkpoint and restoration behavior.

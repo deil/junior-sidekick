@@ -16,8 +16,6 @@ App mentions are always explicit turns. Sidekick ignores its own plain message e
 
 Slack ingress submits the original channel and nullable thread ID with the normalized message to `ReceiveChatMessageUsecase.execute(Command)`. Admission, project discovery, subscription changes, immediate live unsubscribe, and author recording happen before enqueueing. The [session Inbox](turn-flow.md#session-inbox) stores the original event under the resolved session UID (`ConversationId.lockKey()`). A Slack root mention or DM and replies to that root share a consumer and can be part of the same turn. The first input sets each turn's reply destination; without a [Stop](turn-flow.md#stop), remaining input after the last steering drain forms the next turn.
 
-Legacy pending-message rows keep their SQLite batch keys and serialization. Chat ingress writes and drains only Inbox items; it does not replay or migrate the legacy rows.
-
 ## Session subscription
 
 Sessions are subscribed when admitted via explicit mention or assistant message. A deterministic unsubscribe command is recognized only on an explicit mention (`EXPLICIT_MENTION`) on that same live incoming message and is handled immediately at ingress outside queued work. It removes any existing subscription link and always delivers `Unsubscribed. Mention me to resume`, without creating a project, recording the author, enqueueing, writing turn history, or touching turn lifecycle. Passive and assistant messages with command-like text follow normal flow and never unsubscribe; unsubscribed passive messages are ignored silently. Earlier accepted work completes normally.

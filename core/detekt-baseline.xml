@@ -30,7 +30,6 @@
     <ID>ReturnCount:Utils.kt:internal fun Git.pushPlan: GitPushPlan</ID>
     <ID>ReturnCount:Utils.kt:internal fun Repository.currentBranch: String</ID>
     <ID>TooGenericExceptionCaught:Hooks.kt:error: Exception</ID>
-    <ID>TooGenericExceptionCaught:IncomingMessageQueue.kt:IncomingMessageQueue$e: Exception</ID>
     <ID>TooGenericExceptionCaught:SidekickAgent.kt:SidekickAgent$error: Exception</ID>
     <ID>TooGenericExceptionCaught:TurnCoordinator.kt:TurnCoordinator$error: Exception</ID>
     <ID>TooManyFunctions:FilesystemConversationStateStore.kt:FilesystemConversationStateStore : ConversationStateStore</ID>
