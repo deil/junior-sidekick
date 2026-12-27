@@ -1,17 +1,22 @@
 package com.github.uncomplexco.sidekick.testing
 
+import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.Inbox
+import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
+import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
-import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.github.uncomplexco.sidekick.ports.InboxRepository
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
@@ -32,6 +37,7 @@ internal class ChatIngressFixture(
     users: UsersService,
     sessions: SessionsRepository,
     items: InboxRepository,
+    turnFactory: TurnFactory,
 ) {
     constructor(
         scope: SidekickCoroutineScope,
@@ -40,6 +46,7 @@ internal class ChatIngressFixture(
         chatSessions: InMemoryChatSessions,
         projects: ProjectsRepository,
         users: UsersService,
+        turnFactory: TurnFactory,
     ) : this(
         scope,
         turns,
@@ -49,28 +56,49 @@ internal class ChatIngressFixture(
         users,
         chatSessions.sessions,
         InMemoryInboxRepository(chatSessions.sessions),
+        turnFactory,
     )
 
     val inbox =
-        Inbox(scope, items, sessions, projects, mapOf(chat.platform to chat)::get) {
-            session,
-            events,
-            adapter,
-            inbox ->
-            turns.run(TurnTrigger.Incoming(session, events, adapter), inbox)
+        Inbox(
+            scope,
+            items,
+            sessions,
+            projects,
+            ChatPlatformAdapterFactory(listOf(chat)),
+        ) { conversationId, batch, adapter, inbox ->
+            turns.runIncoming(conversationId, batch, adapter.platform, inbox)
         }
     val receive =
-        ReceiveChatMessageUsecase(inbox, subscriptions, Projects(projects, chat.platform), users)
+        ReceiveChatMessageUsecase(
+            inbox,
+            subscriptions,
+            Projects(projects, chat.platform),
+            users,
+            turnFactory,
+        )
 }
 
 internal class ChatAdmissionFixture(
     val chat: StubChatAdapter = StubChatAdapter(),
     val users: UsersRepository = InMemoryUsersRepository(),
     clock: Clock = Clock.systemUTC(),
+    deliverReply: (suspend (AgentResponse) -> PublishedMessage)? = null,
 ) {
     val chatSessions = InMemoryChatSessions()
     val projectsRepo = InMemoryProjectsRepository()
     val dispatched = mutableListOf<Pair<ConversationId, ChatMessageEvent>>()
+    private val turnFactory =
+        deliverReply?.let { sendReply ->
+            val delivery =
+                object : ResponseDelivery {
+                    override suspend fun deliver(
+                        response: AgentResponse,
+                        metadata: ResponseMetadata,
+                    ): PublishedMessage = sendReply(response)
+                }
+            StubTurnFactory(chat.output.copy(delivery = delivery), chat.openedEvents)
+        } ?: chat.turnFactory
     private val job = SupervisorJob()
     private val inbox =
         Inbox(
@@ -78,7 +106,7 @@ internal class ChatAdmissionFixture(
             InMemoryInboxRepository(chatSessions.sessions),
             chatSessions.sessions,
             projectsRepo,
-            mapOf(chat.platform to chat)::get,
+            ChatPlatformAdapterFactory(listOf(chat)),
         ) { session, items, _, _ ->
             dispatched += items.map { session to it.chatEvent() }
         }
@@ -88,6 +116,7 @@ internal class ChatAdmissionFixture(
             chatSessions.chatSubscriptions,
             Projects(projectsRepo, chat.platform),
             UsersService(users, clock),
+            turnFactory,
         )
 
     fun recordProject(channel: String): Long {

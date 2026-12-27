@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -119,6 +120,25 @@ class InboxTest {
         }
 
     @Test
+    fun `sessions on the same platform dispatch with the shared adapter`() = inboxTest {
+        val root = event("root", null)
+        val sibling = event("sibling", null)
+
+        val rootAccepted = enqueue(root)
+        val first = turns.receive()
+        val siblingAccepted = enqueue(sibling, SIBLING)
+        val second = turns.receive()
+        first.finish.complete(Unit)
+        second.finish.complete(Unit)
+        awaitConsumers()
+
+        assertTrue(rootAccepted)
+        assertTrue(siblingAccepted)
+        assertSame(chat, first.chat)
+        assertSame(chat, second.chat)
+    }
+
+    @Test
     fun `idle stop preserves persisted input without starting a consumer`() = inboxTest {
         val payload = Json.encodeToJsonElement(event("pending"))
         items.enqueue(SESSION, "chat:Message", payload)
@@ -128,7 +148,6 @@ class InboxTest {
 
         assertEquals(listOf(payload), items.pending(SESSION).map { it.payload })
         assertFalse(inbox.stopRequested(SESSION))
-        assertEquals(emptyList(), adapterLookups)
         assertTrue(turns.tryReceive().isFailure)
     }
 
@@ -241,7 +260,6 @@ class InboxTest {
         awaitConsumers()
 
         assertEquals(listOf(payload), items.pending(HEADLESS).map { it.payload })
-        assertEquals(emptyList(), adapterLookups)
         assertTrue(turns.tryReceive().isFailure)
     }
 
@@ -370,8 +388,7 @@ class InboxTest {
     ) : CoroutineScope by scope {
         private val sessions = InMemorySessionsRepository(beforeFindSession)
         private val projects = InMemoryProjectsRepository()
-        private val chat = StubChatAdapter()
-        val adapterLookups = mutableListOf<ChatPlatform>()
+        val chat = StubChatAdapter()
         val items = InMemoryInboxRepository(sessions, afterDrain)
         val turns = Channel<RunningTurn>(Channel.UNLIMITED)
         val inbox =
@@ -380,12 +397,9 @@ class InboxTest {
                 items,
                 sessions,
                 projects,
-                findChat = { platform ->
-                    adapterLookups += platform
-                    chat
-                },
-            ) { _, items, _, _ ->
-                val turn = RunningTurn(items)
+                chatAdapters = ChatPlatformAdapterFactory(listOf(chat)),
+            ) { _, items, chat, _ ->
+                val turn = RunningTurn(items, chat)
                 turns.send(turn)
                 turn.finish.await()
                 afterTurn()
@@ -411,6 +425,7 @@ class InboxTest {
 
     private data class RunningTurn(
         val items: List<InboxItem>,
+        val chat: ChatPlatformAdapter,
         val finish: CompletableDeferred<Unit> = CompletableDeferred(),
     )
 

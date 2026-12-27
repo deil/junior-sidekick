@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
 import com.github.uncomplexco.sidekick.application.agent.skills.detectUserSkillInvocation
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -37,27 +38,54 @@ class TurnCoordinator(
     private val participation: TurnParticipation,
     private val agent: AgentTurnExecutor,
     private val skills: SkillsCatalog,
+    private val turnFactory: TurnFactory,
 ) {
-    suspend fun run(trigger: TurnTrigger, inbox: Inbox? = null) {
-        val events =
-            if (trigger is TurnTrigger.Incoming) trigger.events.mapNotNull(::decodeChatMessage)
-            else emptyList()
-        val output =
-            when (trigger) {
-                is TurnTrigger.Incoming -> trigger.chat.openTurn(events.firstOrNull() ?: return)
-                is TurnTrigger.Automated -> trigger.chat.openTurn(trigger.destination)
-            }
+    suspend fun runIncoming(
+        conversationId: ConversationId,
+        items: List<InboxItem>,
+        platform: ChatPlatform,
+        inbox: Inbox? = null,
+    ) {
+        val events = items.mapNotNull(::decodeChatMessage)
+        val firstValidEvent = events.firstOrNull() ?: return
+        val output = turnFactory.interactive(platform, firstValidEvent)
+
         try {
-            when (trigger) {
-                is TurnTrigger.Incoming ->
-                    runIncoming(
-                        trigger.conversationId,
-                        events,
-                        output,
-                        inbox,
-                    )
-                is TurnTrigger.Automated -> runAutomation(trigger, output)
-            }
+            val stopped =
+                try {
+                    output.lifecycle.begin()
+                    processIncoming(conversationId, events, output, inbox)
+                } finally {
+                    output.lifecycle.end()
+                }
+            if (stopped) recordStoppedAck(conversationId, output.delivery)
+        } catch (error: ProjectConfigurationException) {
+            log.warn("Turn rejected: {}", error.message, error)
+            output.delivery.deliverRuntimeFailure(error)
+        }
+    }
+
+    suspend fun runAutomation(
+        conversationId: ConversationId,
+        automation: Automation,
+        output: OutputChannel,
+        claimedAtMs: Long,
+    ) {
+        try {
+            val turnStartedAt = TimeSource.Monotonic.markNow()
+            val project = sessions.resolveProjectContext(conversationId)
+            val currentMessage = automationMessage(automation, claimedAtMs)
+            val turn =
+                sessions.recordIncomingMessages(
+                    conversationId = conversationId,
+                    seedHistory = false,
+                    historyLoader = { emptyList() },
+                    messages = listOf(currentMessage),
+                    files = emptyList(),
+                    project = project,
+                    headless = true,
+                )
+            executeAgentTurn(conversationId, turn, output, turnStartedAt)
         } catch (error: ProjectConfigurationException) {
             log.warn("Turn rejected: {}", error.message, error)
             output.delivery.deliverRuntimeFailure(error)
@@ -78,23 +106,6 @@ class TurnCoordinator(
         }
     }
 
-    private suspend fun runIncoming(
-        conversationId: ConversationId,
-        events: List<ChatMessageEvent>,
-        output: OutputChannel,
-        inbox: Inbox?,
-    ) {
-        val (delivery, lifecycle) = output
-        val stopped =
-            try {
-                lifecycle.begin()
-                processIncoming(conversationId, events, output, inbox)
-            } finally {
-                lifecycle.end()
-            }
-        if (stopped) recordStoppedAck(conversationId, delivery)
-    }
-
     private suspend fun recordStoppedAck(
         conversationId: ConversationId,
         delivery: ResponseDelivery,
@@ -109,29 +120,6 @@ class TurnCoordinator(
             inputTokensConsumed = 0,
             outputTokensConsumed = 0,
         )
-    }
-
-    private suspend fun runAutomation(trigger: TurnTrigger.Automated, output: OutputChannel) {
-        val turnStartedAt = TimeSource.Monotonic.markNow()
-
-        try {
-            output.lifecycle.begin()
-            val project = sessions.resolveProjectContext(trigger.conversationId)
-            val currentMessage = automationMessage(trigger.automation, trigger.startedAtMs)
-            val turn =
-                sessions.recordIncomingMessages(
-                    conversationId = trigger.conversationId,
-                    seedHistory = false,
-                    historyLoader = { emptyList() },
-                    messages = listOf(currentMessage),
-                    files = emptyList(),
-                    project = project,
-                    headless = true,
-                )
-            executeAgentTurn(trigger.conversationId, turn, output, turnStartedAt)
-        } finally {
-            output.lifecycle.end()
-        }
     }
 
     private suspend fun processIncoming(

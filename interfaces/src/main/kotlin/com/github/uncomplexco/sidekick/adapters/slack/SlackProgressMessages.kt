@@ -15,7 +15,7 @@ import kotlinx.coroutines.isActive
 internal class SlackProgressMessages(
     private val client: MethodsClient,
     private val channelId: String,
-    threadTs: String?,
+    private val threadTs: String,
     private val scope: SidekickCoroutineScope,
 ) {
     private companion object {
@@ -29,8 +29,6 @@ internal class SlackProgressMessages(
     private var todos: TodoProgress? = null
     private var todoRefresh: (() -> TodoProgress)? = null
     private val subagents = linkedMapOf<String, SubagentProgress>()
-    var threadTs: String? = threadTs
-        private set
 
     fun begin() =
         synchronized(lock) {
@@ -109,7 +107,7 @@ internal class SlackProgressMessages(
             if (messageTs == null) {
                 val response = client.chatPostMessage { req ->
                     req.channel(channelId)
-                    threadTs?.let { req.threadTs(it) }
+                    req.threadTs(threadTs)
                     req.text(text)
                 }
                 if (!response.isOk) {
@@ -117,7 +115,6 @@ internal class SlackProgressMessages(
                     return
                 }
                 timestamps[key] = response.ts
-                if (threadTs == null) threadTs = response.ts
                 Loggers.SLACK.info(
                     "Posted Slack progress message in {}: {}",
                     channelId,

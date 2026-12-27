@@ -23,7 +23,7 @@ class Inbox(
     private val items: InboxRepository,
     private val sessions: SessionsRepository,
     private val projects: ProjectsRepository,
-    private val findChat: (ChatPlatform) -> ChatPlatformAdapter?,
+    private val chatAdapters: ChatPlatformAdapterFactory,
     private val handleBatch:
         suspend (
             ConversationId,
@@ -89,7 +89,7 @@ class Inbox(
                 withContext(Dispatchers.IO) {
                     sessions.findByUid(sessionUid)?.projectId?.let(projects::findById)?.adapter
                 }
-            val chat = platform?.let(findChat)
+            val chat = platform?.let(chatAdapters::find)
             if (chat == null) {
                 log.warn(
                     "{} cannot process pending chat input: no adapter for {}",

@@ -1,14 +1,21 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
+import com.github.uncomplexco.sidekick.adapters.chat.DefaultTurnFactory
+import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
+import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.context.ProjectContexts
+import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.Session
@@ -17,6 +24,10 @@ import com.github.uncomplexco.sidekick.application.core.User
 import com.github.uncomplexco.sidekick.application.core.UsersService
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.ports.InboxItem
 import com.github.uncomplexco.sidekick.ports.InboxRepository
@@ -25,6 +36,7 @@ import com.github.uncomplexco.sidekick.testing.InMemoryChatSessions
 import com.github.uncomplexco.sidekick.testing.InMemoryInboxRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryProjectsRepository
 import com.github.uncomplexco.sidekick.testing.InMemoryUsersRepository
+import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.chatEvent
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
@@ -63,8 +75,9 @@ internal data class DispatchedBatch(
 
 internal class SlackSubsystemHarness(
     dir: Path,
+    agent: AgentTurnExecutor? = null,
     onBatch:
-        suspend (
+        suspend SlackSubsystemHarness.(
             ConversationId,
             List<InboxItem>,
             ChatPlatformAdapter,
@@ -124,26 +137,30 @@ internal class SlackSubsystemHarness(
             .build()
     private val app: com.slack.api.bolt.App
     private val signatureGenerator = SlackSignature.Generator(SIGNING_SECRET)
+    val turnFactory: TurnFactory
 
     init {
         usernamesCache.clear()
         val factory = SlackAppFactory()
+        val client = factory.slackClient(appConfig)
         val slackPlatform =
             factory.slackPlatform(
-                appConfig,
+                client,
                 fileIngestor,
-                scope,
                 SlackApiClientImpl(),
-                ChatUiRenderer(),
                 SlackBotProfile(),
             )
+        val chatAdapters = ChatPlatformAdapterFactory(listOf(slackPlatform))
+        turnFactory =
+            DefaultTurnFactory(chatAdapters, scope, ChatUiRenderer(), slackClient = client)
+        val turns = agent?.let(::coordinator)
         val inbox =
             Inbox(
                 scope,
                 recordedEnqueued,
                 chatSessions.sessions,
                 projectsRepo,
-                findChat = mapOf(slackPlatform.platform to slackPlatform)::get,
+                chatAdapters = chatAdapters,
             ) { conversationId, items, chat, inbox ->
                 val events = items.map(InboxItem::chatEvent)
                 val first = events.first()
@@ -155,7 +172,8 @@ internal class SlackSubsystemHarness(
                             events.map { it.message },
                         )
                 }
-                onBatch(conversationId, items, chat, inbox)
+                turns?.runIncoming(conversationId, items, chat.platform, inbox)
+                onBatch(this, conversationId, items, chat, inbox)
             }
         val receiveChatMessage =
             ReceiveChatMessageUsecase(
@@ -163,6 +181,7 @@ internal class SlackSubsystemHarness(
                 chatSessions.chatSubscriptions,
                 Projects(projectsRepo, ChatPlatform.SLACK),
                 UsersService(usersRepo),
+                turnFactory,
             )
         app =
             factory.slackApp(
@@ -176,6 +195,22 @@ internal class SlackSubsystemHarness(
                 eventExecutor = eventExecutor,
             )
     }
+
+    private fun coordinator(agent: AgentTurnExecutor) =
+        TurnCoordinator(
+            SessionManager(
+                FilesystemConversationStateStore(config, ChatPlatform.SLACK),
+                virtualPathsFactory(config, ChatPlatform.SLACK),
+                SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                ProjectContexts(),
+            ),
+            TurnParticipation(config, DeterministicParticipationClassifier()) {
+                error("No model classification expected")
+            },
+            agent,
+            StubSkillsCatalog(),
+            turnFactory,
+        )
 
     val enqueued: List<EnqueuedEntry>
         get() = recordedEnqueued.entries()

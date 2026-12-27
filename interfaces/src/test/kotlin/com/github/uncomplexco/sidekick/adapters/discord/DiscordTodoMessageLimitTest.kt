@@ -19,7 +19,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -40,7 +40,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -63,7 +63,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -89,7 +89,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -118,7 +118,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -142,7 +142,7 @@ class DiscordTodoMessageLimitTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,

@@ -1,6 +1,5 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.Inbox
@@ -9,13 +8,13 @@ import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
-import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import com.github.uncomplexco.sidekick.usecases.ReceiveChatMessageUsecase
 import com.slack.api.bolt.App
 import com.slack.api.bolt.AppConfig
 import com.slack.api.bolt.handler.BoltEventHandler
 import com.slack.api.bolt.middleware.builtin.Assistant
+import com.slack.api.methods.MethodsClient
 import com.slack.api.methods.response.views.ViewsPublishResponse
 import com.slack.api.model.block.HeaderBlock
 import com.slack.api.model.block.LayoutBlock
@@ -93,25 +92,24 @@ internal class SlackAppFactory {
     fun slackEventExecutor(): SlackEventExecutor = SlackEventExecutor()
 
     @Bean
+    fun slackClient(slackAdapterConfig: AppConfig): MethodsClient =
+        slackAdapterConfig.slack.methods(slackAdapterConfig.singleTeamBotToken)
+
+    @Bean
     fun slackPlatform(
-        slackAdapterConfig: AppConfig,
+        client: MethodsClient,
         slackFileIngestor: SlackFileIngestor,
-        scope: SidekickCoroutineScope,
         slackLookups: SlackApiClientImpl,
-        renderer: ChatUiRenderer,
         slackBotProfile: SlackBotProfile,
     ): SlackPlatformService {
-        val client = slackAdapterConfig.slack.methods(slackAdapterConfig.singleTeamBotToken)
         val auth = client.authTest { it }
         val slack =
             SlackPlatformService(
                 client,
                 slackLookups,
                 slackFileIngestor,
-                scope,
                 auth.userId,
                 auth.botId,
-                renderer,
             )
         val userInfo = runBlocking { slack.lookups.userInfo(auth.userId) }
         val displayName = userInfo.user?.let(::slackBotDisplayName) ?: auth.user

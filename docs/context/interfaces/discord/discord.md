@@ -6,7 +6,7 @@ type: Domain
 
 ## Reply routing
 
-The first event sets the turn's reply target. DMs stay in the source channel;
+The first valid event sets the turn's reply target. DMs stay in the source channel;
 if the channel leaves JDA's cache, Sidekick reopens the sender's DM. Replies
 in a thread use that thread. A guild mention outside a thread uses a thread
 under the starter message, resolved only when Sidekick sends typing, progress,
@@ -29,11 +29,10 @@ refreshing. Turn completion also stops refreshes and leaves the message in place
 
 Delivery is best-effort. A failed initial post can be retried on the next update;
 failed edits retain the message reference. Delegates return the structured list
-without publishing. Scheduled runs also keep todos in memory without publishing or
-refreshing messages. Message text preserves Discord Markdown formatting.
+without publishing. Message text preserves Discord Markdown formatting.
 
 Typing indicators remain separate from todo delivery. Both posting and editing
-use the gateway's existing reply-channel resolution and disable automatic mentions.
+use the same reply target resolved through JDA and disable automatic mentions.
 
 Published todo text is capped at Discord's 2,000-character message limit. Oversized
 messages retain the time/age footer and mark omitted content with a truncation notice.

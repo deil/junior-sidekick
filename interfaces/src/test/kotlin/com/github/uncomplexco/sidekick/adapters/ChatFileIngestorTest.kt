@@ -10,7 +10,6 @@ import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPathsF
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.ImageSummarizer
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import com.sun.net.httpserver.HttpServer
@@ -31,7 +30,6 @@ class ChatFileIngestorTest {
     private lateinit var server: HttpServer
     private lateinit var paths: VirtualPathsFactory
     private val conversationId = ConversationId("123", "456")
-    private val runtimeScope = SidekickCoroutineScope()
     private val requests = mutableListOf<String>()
     private val authorizationHeaders = mutableListOf<String?>()
 
@@ -59,7 +57,6 @@ class ChatFileIngestorTest {
 
     @AfterEach
     fun tearDown() {
-        runtimeScope.close()
         server.stop(0)
     }
 
@@ -71,7 +68,7 @@ class ChatFileIngestorTest {
             val received = mutableListOf<IncomingChatFile>()
             val gateway = DiscordJdaTestGateway()
             val ingress =
-                DiscordIngress(DiscordPlatformService(gateway.jda, ingestor, runtimeScope)) {
+                DiscordIngress(DiscordPlatformService(gateway.jda, ingestor)) {
                     received += it.chat.ingestFiles(conversationId, it.message.files)
                 }
             val message =

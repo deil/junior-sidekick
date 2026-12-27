@@ -546,6 +546,7 @@ class ChatUserAdmissionTest {
                 participation,
                 agent,
                 StubSkillsCatalog(),
+                chat.turnFactory,
             )
         val job = SupervisorJob()
         val usecase =
@@ -556,6 +557,7 @@ class ChatUserAdmissionTest {
                 InMemoryChatSessions(),
                 InMemoryProjectsRepository(),
                 UsersService(users, clock),
+                chat.turnFactory,
             )
         return Harness(usecase.receive, job)
     }

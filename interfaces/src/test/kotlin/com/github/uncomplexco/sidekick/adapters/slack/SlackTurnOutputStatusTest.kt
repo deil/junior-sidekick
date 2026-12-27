@@ -1,16 +1,14 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import java.io.IOException
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -29,11 +27,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Thread(CHANNEL, THREAD),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("Investigating")
         output.reportStatus("*Todo*\n• [pending] [high] Fix bug", key = "todos")
@@ -53,11 +47,9 @@ class SlackTurnOutputStatusTest {
     @Test
     fun `ending another turn in the same thread leaves the first turn free to edit`() = runTest {
         val api = SlackActivityApi { 0 }
-        val platform =
-            slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
-        val thread = ChatDestination.Thread(CHANNEL, THREAD)
-        val first = SlackTurnOutput(platform, thread)
-        val second = SlackTurnOutput(platform, thread)
+        val scope = SidekickCoroutineScope(backgroundScope)
+        val first = SlackTurnLifecycle(api.client, scope, CHANNEL, THREAD)
+        val second = SlackTurnLifecycle(api.client, scope, CHANNEL, THREAD)
         val firstPosted = CompletableDeferred<Unit>()
         val secondEnded = CompletableDeferred<Unit>()
         val firstTurn = launch {
@@ -88,11 +80,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Channel(CHANNEL),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         api.rejectPosts = true
         output.reportStatus("Searching")
@@ -105,7 +93,7 @@ class SlackTurnOutputStatusTest {
         // Assert
         assertEquals(emptyMap(), visibleAfterRejection)
         assertEquals(listOf("Searching", "Running tests"), api.postAttempts.map { it.text })
-        assertTrue(api.postAttempts.all { it.threadTs == null })
+        assertEquals(listOf(THREAD, THREAD), api.postAttempts.map { it.threadTs })
         assertTrue(api.editAttempts.isEmpty())
         assertEquals("Running tests", api.replies.single().text)
         assertEquals(mapOf(STATUS_TS to "Running tests"), api.visibleMessages(CHANNEL))
@@ -117,11 +105,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Channel(CHANNEL),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         api.postError = IOException("Unavailable")
         output.reportStatus("Searching")
@@ -141,11 +125,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Channel(CHANNEL),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("Searching")
         api.rejectEdits = true
@@ -171,11 +151,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Channel(CHANNEL),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("Searching")
         api.editError = IOException("Unavailable")
@@ -197,11 +173,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Thread(CHANNEL, THREAD),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("Searching files")
 
@@ -218,58 +190,44 @@ class SlackTurnOutputStatusTest {
     }
 
     @Test
-    fun `status starts a thread when there is no reply thread and final response follows it`() =
-        runTest {
-            // Arrange
-            val api = SlackActivityApi { 0 }
-            val output =
-                slackTurnOutput(
-                    api.client,
-                    ChatDestination.Channel(CHANNEL),
-                    SidekickCoroutineScope(backgroundScope),
-                )
-            output.begin()
-            output.reportStatus("Investigating")
-
-            // Act
-            output.deliver(AgentResponse("Done"), ResponseMetadata.None)
-            output.end()
-
-            // Assert
-            assertEquals(listOf("Investigating", "Done"), api.replies.map { it.text })
-            assertNull(api.replies.first().threadTs)
-            assertEquals(STATUS_TS, api.replies.last().threadTs)
-            assertTrue(api.edits.isEmpty())
-        }
-
-    @Test
-    fun `status starts a reply under an unthreaded incoming message`() = runTest {
+    fun `status and final reply share the root of an unthreaded incoming message`() = runTest {
         // Arrange
         val api = SlackActivityApi { 0 }
+        val factory =
+            slackTurnFactoryForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
         val output =
-            slackPlatformForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
-                .openTurn(
-                    ChatMessageEvent(
-                        CHANNEL,
-                        null,
-                        IncomingMessage(
-                            THREAD,
-                            1_700_000_000_000L,
-                            MessageAuthor("U123", "User"),
-                            "Request",
-                            IncomingMessageType.EXPLICIT_MENTION,
-                        ),
-                    )
-                )
-                .lifecycle
-        output.begin()
+            factory.interactive(
+                ChatPlatform.SLACK,
+                ChatMessageEvent(
+                    CHANNEL,
+                    null,
+                    IncomingMessage(
+                        THREAD,
+                        1_700_000_000_000L,
+                        MessageAuthor("U123", "User"),
+                        "Request",
+                        IncomingMessageType.EXPLICIT_MENTION,
+                    ),
+                ),
+            )
+        output.lifecycle.begin()
 
         // Act
-        output.reportStatus("Investigating")
+        output.lifecycle.progress()
+        output.lifecycle.reportStatus("Investigating")
+        output.delivery.deliver(AgentResponse("Done"))
+        output.lifecycle.end()
 
         // Assert
-        assertEquals(THREAD, api.replies.single().threadTs)
-        output.end()
+        assertEquals(
+            listOf(Triple(CHANNEL, THREAD, "Investigating"), Triple(CHANNEL, THREAD, "Done")),
+            api.replies.map { Triple(it.channel, it.threadTs, it.text) },
+        )
+        assertEquals(
+            listOf(Triple(CHANNEL, THREAD, "processing"), Triple(CHANNEL, THREAD, "active")),
+            api.calls.map { Triple(it.request.channelId, it.request.threadTs, it.request.status) },
+        )
+        assertTrue(api.edits.isEmpty())
     }
 
     @Test
@@ -277,11 +235,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Thread(CHANNEL, THREAD),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("Investigating")
 
@@ -299,11 +253,7 @@ class SlackTurnOutputStatusTest {
         // Arrange
         val api = SlackActivityApi { 0 }
         val output =
-            slackTurnOutput(
-                api.client,
-                ChatDestination.Thread(CHANNEL, THREAD),
-                SidekickCoroutineScope(backgroundScope),
-            )
+            SlackTurnLifecycle(api.client, SidekickCoroutineScope(backgroundScope), CHANNEL, THREAD)
         output.begin()
         output.reportStatus("First turn")
         output.end()

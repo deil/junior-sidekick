@@ -18,11 +18,8 @@ import org.springframework.stereotype.Component
     $$"'${adapters.slack.bot.token:}' != '' and '${adapters.slack.bot.signing-secret:}' != ''"
 )
 class SlackAutomationDispatcher
-internal constructor(
-    private val slack: SlackPlatformService,
-    private val runAutomation: RunAutomationUsecase,
-) : AutomationDispatcher {
+internal constructor(private val runAutomation: RunAutomationUsecase) : AutomationDispatcher {
     override suspend fun dispatch(run: AutomationRun) {
-        runAutomation.run(run, slack)
+        runAutomation.run(run)
     }
 }

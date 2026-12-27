@@ -71,8 +71,9 @@ Duplicate cases seen in practice:
 full updated task list. It returns that list as a JSON array.
 Each item requires `content`, `status` (`pending`, `in_progress`, `completed`,
 `cancelled`), and `priority` (`high`, `medium`, `low`). Sidekick posts one todo
-message per turn in the reply thread (or starts a thread) and replaces its full
-text on subsequent calls. The final response is separate, in the same thread.
+message per interactive turn and replaces its full text on subsequent calls.
+Both the todo message and the separate final reply use the incoming `thread_ts`,
+or the incoming message's `ts` if it has no thread.
 Ending the turn leaves the todo message unchanged. Delivery failures are ignored;
 after a failed initial post, the next invocation tries posting again. Delivery does
 not record a message in session or Koog history; later Slack history reads work normally.

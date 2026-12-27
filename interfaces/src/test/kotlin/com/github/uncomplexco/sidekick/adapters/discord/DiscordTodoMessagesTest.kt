@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.adapters.discord
 
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import kotlin.test.assertEquals
@@ -16,19 +17,21 @@ class DiscordTodoMessagesTest {
         runTest {
             // Arrange
             val api = RecordingDiscordMessages()
-            val output =
-                DiscordTurnOutput(
-                    SidekickCoroutineScope(backgroundScope),
-                    edit = api::edit,
-                    send = api::send,
-                )
-            output.begin()
-            output.reportStatus("Goal\n\n◦ Fix bug\n\n_todos as of 12:00:00 (just now)_", "todos")
+            val gateway = DiscordJdaTestGateway()
+            val channel = gateway.guildChannel("100")
+            gateway.send(channel, api::send)
+            gateway.edit(channel, api::edit)
+            val scope = SidekickCoroutineScope(backgroundScope)
+            val messages = DiscordMessages(gateway.jda, scope, ChatUiRenderer())
+            val progress = messages.lifecycle { channel }
+            val delivery = messages.delivery { channel }
+            progress.begin()
+            progress.reportStatus("Goal\n\n◦ Fix bug\n\n_todos as of 12:00:00 (just now)_", "todos")
 
             // Act
-            output.reportStatus("Goal\n\n✓ Fix bug\n\n_todos as of 12:01:00_", "todos")
-            val response = output.deliver(AgentResponse("Fixed"))
-            output.end()
+            progress.reportStatus("Goal\n\n✓ Fix bug\n\n_todos as of 12:01:00_", "todos")
+            val response = delivery.deliver(AgentResponse("Fixed"))
+            progress.end()
 
             // Assert
             assertEquals(
@@ -47,7 +50,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -71,7 +74,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -96,7 +99,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -121,7 +124,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -145,7 +148,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,
@@ -169,7 +172,7 @@ class DiscordTodoMessagesTest {
         // Arrange
         val api = RecordingDiscordMessages()
         val output =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 SidekickCoroutineScope(backgroundScope),
                 edit = api::edit,
                 send = api::send,

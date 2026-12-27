@@ -6,6 +6,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
@@ -224,7 +225,7 @@ class SubscriptionSourcesTest {
                 InMemoryInboxRepository(chatSessions.sessions),
                 chatSessions.sessions,
                 projects,
-                mapOf(platform to chat)::get,
+                ChatPlatformAdapterFactory(listOf(chat)),
             ) { _, events, _, _ ->
                 dispatchedIds.addAll(events.map { it.chatEvent().message.id })
             }
@@ -234,6 +235,7 @@ class SubscriptionSourcesTest {
                 chatSessions.chatSubscriptions,
                 Projects(projects, platform),
                 usersService(),
+                chat.turnFactory,
             )
 
         suspend fun receiveEnqueued(

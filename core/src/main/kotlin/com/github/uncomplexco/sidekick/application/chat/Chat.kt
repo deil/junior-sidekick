@@ -9,10 +9,6 @@ interface ChatPlatformAdapter {
     val platform: ChatPlatform
     val botUsername: String
 
-    fun openTurn(event: ChatMessageEvent): OutputChannel
-
-    fun openTurn(destination: ChatDestination): OutputChannel
-
     suspend fun loadHistory(
         event: ChatMessageEvent,
         conversationId: ConversationId,
@@ -110,7 +106,7 @@ data class DiscordChannelHistoryMessage(
 )
 
 interface TurnLifecycle {
-    fun begin()
+    suspend fun begin()
 
     fun progress(text: String? = null)
 
@@ -125,7 +121,7 @@ interface TurnLifecycle {
 
     suspend fun reportSubagent(progress: SubagentProgress) = Unit
 
-    fun end()
+    suspend fun end()
 
     suspend fun markProcessing(event: ChatMessageEvent)
 

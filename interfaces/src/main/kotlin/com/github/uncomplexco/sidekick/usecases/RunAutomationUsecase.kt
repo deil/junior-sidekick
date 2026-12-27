@@ -1,11 +1,13 @@
 package com.github.uncomplexco.sidekick.usecases
 
 import com.github.uncomplexco.sidekick.application.chat.ChatDestination
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
+import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
+import com.github.uncomplexco.sidekick.application.core.Automation
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
-import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import com.github.uncomplexco.sidekick.ports.AutomationRunsRepository
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
@@ -23,58 +25,92 @@ class RunAutomationUsecase(
     private val sessions: SessionsRepository,
     private val automationRuns: AutomationRunsRepository,
     private val transactions: TransactionRunner,
+    private val turnFactory: TurnFactory,
 ) {
-    suspend fun run(
-        run: AutomationRun,
-        chat: ChatPlatformAdapter,
-    ) {
+    suspend fun run(run: AutomationRun) {
         val automation = run.automation
-        val startedAtMs = requireNotNull(automation.lastRunAt).toEpochMilli()
+        val claimedAtMs = requireNotNull(automation.lastRunAt).toEpochMilli()
         val conversationId =
-            ConversationId(run.project.uid, "automation_${automation.uid}_$startedAtMs")
+            ConversationId(run.project.uid, "automation_${automation.uid}_$claimedAtMs")
+        val lifecycle =
+            AutomationRunLifecycle(
+                conversationId,
+                automation,
+                sessions,
+                automationRuns,
+                transactions,
+            )
 
         coroutineContext.ensureActive()
-        val runId =
-            withContext(NonCancellable) {
-                transactions.inTransaction {
-                    val startedAt = Instant.now()
-                    val session =
-                        sessions.insert(conversationId.lockKey(), automation.projectId, startedAt)
-                    automationRuns.insert(automation.id, session.id, startedAt)
-                }
-            }
-
         var failure: Throwable? = null
         try {
-            Loggers.AUTOMATIONS.info(
-                "Started automation run: id={} automation={}",
-                runId,
-                automation.id,
-            )
+            lifecycle.begin()
             coroutineContext.ensureActive()
-            turnCoordinator.run(
-                TurnTrigger.Automated(
-                    conversationId = conversationId,
-                    automation = automation,
-                    chat = chat,
-                    startedAtMs = startedAtMs,
-                    destination = ChatDestination.Channel(run.project.externalRefId),
+            val output =
+                turnFactory.automation(
+                    run.project.adapter,
+                    ChatDestination.Channel(run.project.externalRefId),
+                    lifecycle,
                 )
+            turnCoordinator.runAutomation(
+                conversationId = conversationId,
+                automation = automation,
+                output = output,
+                claimedAtMs = claimedAtMs,
             )
         } catch (error: Throwable) {
             failure = error
             throw error
         } finally {
-            val finishedAt = Instant.now()
             try {
-                withContext(NonCancellable) {
-                    transactions.inTransaction { automationRuns.finish(runId, finishedAt) }
-                }
-                Loggers.AUTOMATIONS.info("Finished automation run: id={}", runId)
+                lifecycle.end()
             } catch (error: Throwable) {
                 val original = failure ?: throw error
                 original.addSuppressed(error)
             }
         }
     }
+}
+
+private class AutomationRunLifecycle(
+    private val conversationId: ConversationId,
+    private val automation: Automation,
+    private val sessions: SessionsRepository,
+    private val automationRuns: AutomationRunsRepository,
+    private val transactions: TransactionRunner,
+) : TurnLifecycle {
+    private var runId: Long? = null
+
+    override suspend fun begin() {
+        withContext(NonCancellable) {
+            runId = transactions.inTransaction {
+                val startedAt = Instant.now()
+                val session =
+                    sessions.insert(conversationId.lockKey(), automation.projectId, startedAt)
+                automationRuns.insert(automation.id, session.id, startedAt)
+            }
+        }
+        Loggers.AUTOMATIONS.info(
+            "Started automation run: id={} automation={}",
+            runId,
+            automation.id,
+        )
+    }
+
+    override suspend fun end() {
+        val id = runId ?: return
+        val finishedAt = Instant.now()
+        withContext(NonCancellable) {
+            transactions.inTransaction { automationRuns.finish(id, finishedAt) }
+        }
+        Loggers.AUTOMATIONS.info("Finished automation run: id={}", id)
+    }
+
+    override fun progress(text: String?) = Unit
+
+    override suspend fun markProcessing(event: ChatMessageEvent) = Unit
+
+    override suspend fun markCompleted(event: ChatMessageEvent) = Unit
+
+    override suspend fun markFailed(event: ChatMessageEvent) = Unit
 }

@@ -1,6 +1,8 @@
 package com.github.uncomplexco.sidekick.adapters.discord
 
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
+import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
@@ -16,6 +18,8 @@ import org.junit.jupiter.api.io.TempDir
 class DiscordAttachmentReplyTest {
     @TempDir lateinit var dir: Path
     private val scope = SidekickCoroutineScope()
+    private val gateway = DiscordJdaTestGateway()
+    private val messages = DiscordMessages(gateway.jda, scope, ChatUiRenderer())
 
     @AfterEach fun closeScope() = scope.close()
 
@@ -23,23 +27,22 @@ class DiscordAttachmentReplyTest {
     fun `reply uploads generated attachments and sends text`() = runBlocking {
         val attachment = attachment()
         val sent = mutableListOf<String>()
-        val uploaded = mutableListOf<ReplyAttachment>()
-        val handler =
-            DiscordTurnOutput(
-                scope = scope,
-                upload = {
-                    uploaded += it
-                    DiscordSentMessage("file-reply", 2)
-                },
-            ) {
-                sent += it
-                DiscordSentMessage("reply", 3)
-            }
+        val uploaded = mutableListOf<Pair<String, String>>()
+        val channel = gateway.guildChannel("100")
+        gateway.upload(channel) {
+            uploaded += it.name to it.data.readBytes().decodeToString()
+            DiscordSentMessage("file-reply", 2)
+        }
+        gateway.send(channel) {
+            sent += it
+            DiscordSentMessage("reply", 3)
+        }
+        val delivery = messages.delivery(ChatDestination.Channel(channel.id))
 
-        val result = handler.deliver(AgentResponse("Ready.", listOf(attachment)))
+        val result = delivery.deliver(AgentResponse("Ready.", listOf(attachment)))
 
         assertEquals(listOf("Ready."), sent)
-        assertEquals(listOf(attachment), uploaded)
+        assertEquals(listOf("report.csv" to "report"), uploaded)
         assertEquals("reply", result.messageId)
         assertEquals(3, result.timestamp)
     }
@@ -47,21 +50,18 @@ class DiscordAttachmentReplyTest {
     @Test
     fun `attachment-only reply returns uploaded message metadata`() = runBlocking {
         val attachment = attachment()
-        val uploaded = mutableListOf<ReplyAttachment>()
-        val handler =
-            DiscordTurnOutput(
-                scope = scope,
-                upload = {
-                    uploaded += it
-                    DiscordSentMessage("file-reply", 42)
-                },
-            ) {
-                error("No text should be sent")
-            }
+        val uploaded = mutableListOf<String>()
+        val channel = gateway.guildChannel("100")
+        gateway.upload(channel) {
+            uploaded += it.name
+            DiscordSentMessage("file-reply", 42)
+        }
+        gateway.send(channel) { error("No text should be sent") }
+        val delivery = messages.delivery(ChatDestination.Channel(channel.id))
 
-        val result = handler.deliver(AgentResponse("", listOf(attachment)))
+        val result = delivery.deliver(AgentResponse("", listOf(attachment)))
 
-        assertEquals(listOf(attachment), uploaded)
+        assertEquals(listOf("report.csv"), uploaded)
         assertEquals("file-reply", result.messageId)
         assertEquals(42, result.timestamp)
     }
@@ -69,22 +69,19 @@ class DiscordAttachmentReplyTest {
     @Test
     fun `no-reply marker does not suppress attachments`() = runBlocking {
         val attachment = attachment()
-        val uploaded = mutableListOf<ReplyAttachment>()
-        val handler =
-            DiscordTurnOutput(
-                scope = scope,
-                upload = {
-                    uploaded += it
-                    DiscordSentMessage("file-reply", 42)
-                },
-            ) {
-                error("No text should be sent")
-            }
+        val uploaded = mutableListOf<String>()
+        val channel = gateway.guildChannel("100")
+        gateway.upload(channel) {
+            uploaded += it.name
+            DiscordSentMessage("file-reply", 42)
+        }
+        gateway.send(channel) { error("No text should be sent") }
+        val delivery = messages.delivery(ChatDestination.Channel(channel.id))
 
         val result =
-            handler.deliver(AgentResponse(SystemPromptBuilder.NO_REPLY_MARKER, listOf(attachment)))
+            delivery.deliver(AgentResponse(SystemPromptBuilder.NO_REPLY_MARKER, listOf(attachment)))
 
-        assertEquals(listOf(attachment), uploaded)
+        assertEquals(listOf("report.csv"), uploaded)
         assertEquals("file-reply", result.messageId)
     }
 
@@ -92,14 +89,21 @@ class DiscordAttachmentReplyTest {
     fun `failed attachment upload does not prevent text reply`() = runBlocking {
         val attachment = attachment()
         val sent = mutableListOf<String>()
-        val handler =
-            DiscordTurnOutput(scope, upload = { throw IOException("Upload failed") }) {
-                sent += it
-                DiscordSentMessage("reply", 42)
-            }
+        val attemptedUploads = mutableListOf<String>()
+        val channel = gateway.guildChannel("100")
+        gateway.upload(channel) {
+            attemptedUploads += it.name
+            throw IOException("Upload failed")
+        }
+        gateway.send(channel) {
+            sent += it
+            DiscordSentMessage("reply", 42)
+        }
+        val delivery = messages.delivery(ChatDestination.Channel(channel.id))
 
-        val result = handler.deliver(AgentResponse("Ready.", listOf(attachment)))
+        val result = delivery.deliver(AgentResponse("Ready.", listOf(attachment)))
 
+        assertEquals(listOf("report.csv"), attemptedUploads)
         assertEquals(listOf("Ready."), sent)
         assertEquals("reply", result.messageId)
     }

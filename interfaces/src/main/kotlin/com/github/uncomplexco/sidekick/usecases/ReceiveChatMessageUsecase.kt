@@ -12,6 +12,7 @@ import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.UsersService
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -30,6 +31,7 @@ class ReceiveChatMessageUsecase(
     private val chatSubscriptions: ChatSubscriptions,
     private val projects: Projects,
     private val users: UsersService,
+    private val turnFactory: TurnFactory,
 ) {
     suspend fun execute(command: Command): Result {
         val chatId = command.conversationId
@@ -40,7 +42,7 @@ class ReceiveChatMessageUsecase(
             message.type == IncomingMessageType.EXPLICIT_MENTION &&
                 UNSUBSCRIBE_COMMAND_RE.containsMatchIn(message.text)
         ) {
-            unsubscribe(chatId, target.subscriptionChatId, command.event, chat)
+            unsubscribe(chatId, target.subscriptionChatId, command.event)
             return Result.Unsubscribed
         }
 
@@ -119,12 +121,11 @@ class ReceiveChatMessageUsecase(
         chatId: ChatConversationId,
         subscriptionChatId: ChatConversationId,
         event: ChatMessageEvent,
-        chat: ChatPlatformAdapter,
     ) {
         chatSubscriptions.unsubscribe(subscriptionChatId)
         log.info("{} unsubscribed via command id={}", chatId.logLabel(), event.message.id)
         try {
-            chat.openTurn(event).delivery.deliverUnsubscribedAck()
+            turnFactory.replyDelivery(chatId.platform, event).deliverUnsubscribedAck()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

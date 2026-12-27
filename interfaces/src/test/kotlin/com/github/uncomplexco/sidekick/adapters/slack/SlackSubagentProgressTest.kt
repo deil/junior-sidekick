@@ -1,6 +1,5 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.SubagentProgress
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TodoProgress
@@ -26,10 +25,11 @@ class SlackSubagentProgressTest {
     fun `Todo tool updates retain completed subagents in the same message`() = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val output =
-            slackTurnOutput(
+            SlackTurnLifecycle(
                 api.client,
-                ChatDestination.Thread("C123", "1700000000.000"),
                 SidekickCoroutineScope(backgroundScope),
+                "C123",
+                "1700000000.000",
             )
         val tool = TodoTool(output)
         output.begin()
@@ -57,7 +57,12 @@ class SlackSubagentProgressTest {
     fun `tasks with the same label retain independent statuses in invocation order`() = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.reportTodos(todos, null)
         messages.reportSubagent(agent)
@@ -75,7 +80,12 @@ class SlackSubagentProgressTest {
     fun `minute refresh preserves completed subagents and updates only todo age`() = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         var refreshed = todos
         messages.reportTodos(todos) { refreshed }
@@ -104,7 +114,12 @@ class SlackSubagentProgressTest {
     ) = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.reportSubagent(agent)
 
@@ -117,7 +132,12 @@ class SlackSubagentProgressTest {
     fun `subagent completion updates the message even after all todos are completed`() = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.reportTodos(
             TodoProgress("Fix the bug\n\n✓ Implement", "_todos as of 12:34:56_"),
@@ -161,7 +181,12 @@ class SlackSubagentProgressTest {
     fun `subagent events after the turn ends neither post nor edit a message`() = runTest {
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.reportSubagent(agent)
         messages.end()

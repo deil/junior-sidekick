@@ -1,5 +1,7 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
+import com.github.uncomplexco.sidekick.adapters.chat.DefaultTurnFactory
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentInbox
@@ -8,6 +10,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
@@ -243,6 +246,31 @@ class SlackActivityTest {
                 SessionContextCompactor { _, _, _ -> error("No compaction expected") },
                 ProjectContexts(),
             )
+        private val fileIngestor =
+            SlackFileIngestor(
+                "unused",
+                paths,
+                object : ImageSummarizer {
+                    override suspend fun summarize(imagePath: Path): ImageSummarizer.Result =
+                        error("No files expected")
+                },
+            )
+
+        private val slackPlatform =
+            SlackPlatformService(
+                slack.client,
+                SlackApiClientImpl(),
+                fileIngestor,
+                "UBOT",
+                null,
+            )
+        private val turnFactory =
+            DefaultTurnFactory(
+                ChatPlatformAdapterFactory(listOf(slackPlatform)),
+                scope,
+                ChatUiRenderer(),
+                slackClient = slack.client,
+            )
         private val coordinator =
             TurnCoordinator(
                 sessions,
@@ -259,25 +287,7 @@ class SlackActivityTest {
                     completeTurn(inbox)
                 },
                 StubSkillsCatalog(),
-            )
-        private val fileIngestor =
-            SlackFileIngestor(
-                "unused",
-                paths,
-                object : ImageSummarizer {
-                    override suspend fun summarize(imagePath: Path): ImageSummarizer.Result =
-                        error("No files expected")
-                },
-            )
-
-        private val slackPlatform =
-            SlackPlatformService(
-                slack.client,
-                SlackApiClientImpl(),
-                fileIngestor,
-                scope,
-                "UBOT",
-                null,
+                turnFactory,
             )
         private val ingress =
             ChatIngressFixture(
@@ -287,6 +297,7 @@ class SlackActivityTest {
                 InMemoryChatSessions(),
                 InMemoryProjectsRepository(),
                 usersService(),
+                turnFactory,
             )
         private val eventExecutor = SlackEventExecutor()
         private val stopHandler =

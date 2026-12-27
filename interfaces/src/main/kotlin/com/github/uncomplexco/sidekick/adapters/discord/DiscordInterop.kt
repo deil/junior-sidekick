@@ -1,166 +1,40 @@
 package com.github.uncomplexco.sidekick.adapters.discord
 
-import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
-import com.github.uncomplexco.sidekick.adapters.statusLine
-import com.github.uncomplexco.sidekick.application.agent.AgentResponse
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
-import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
-import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
-import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
+import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
-import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
-import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
-import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
-import java.io.IOException
-import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.JsonObject
-import net.dv8tion.jda.api.exceptions.ErrorResponseException
+import kotlinx.coroutines.withContext
+import net.dv8tion.jda.api.JDA
+import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
+import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
 import org.slf4j.LoggerFactory
 
 internal const val DISCORD_MESSAGE_LIMIT = 2_000
 
-private val log = LoggerFactory.getLogger(DiscordTurnOutput::class.java)
+private val log =
+    LoggerFactory.getLogger("com.github.uncomplexco.sidekick.adapters.discord.DiscordInterop")
 
 internal data class DiscordSentMessage(
     val id: String,
     val createdAtMs: Long,
 )
 
-internal class DiscordTurnOutput(
-    scope: SidekickCoroutineScope,
-    private val updateReaction: suspend (ChatMessageEvent, String, Boolean) -> Unit = { _, _, _ ->
-    },
-    private val startTyping: () -> AutoCloseable = { AutoCloseable {} },
-    private val upload: suspend (ReplyAttachment) -> DiscordSentMessage = {
-        error("File upload is not configured")
-    },
-    edit: suspend (String, String) -> Unit = { _, _ -> error("Message editing is not configured") },
-    private val renderer: ChatUiRenderer = ChatUiRenderer(),
-    private val sendCard: suspend (JsonObject) -> DiscordSentMessage = {
-        error("Card delivery is not configured")
-    },
-    private val send: suspend (String) -> DiscordSentMessage,
-) : TurnLifecycle, ResponseDelivery {
-    private var turnActive = false
-    private var typingHeartbeat: AutoCloseable? = null
-    private val messages = DiscordProgressMessages(scope, send, edit)
-
-    override fun begin() {
-        turnActive = true
-        messages.begin()
-    }
-
-    override fun progress(text: String?) {
-        if (turnActive && typingHeartbeat == null) {
-            typingHeartbeat = startTyping()
-        }
-    }
-
-    override fun end() {
-        turnActive = false
-        messages.end()
-        typingHeartbeat?.close()
-        typingHeartbeat = null
-    }
-
-    override suspend fun markProcessing(event: ChatMessageEvent) {
-        updateReaction(event, PROCESSING_REACTION, add = true)
-    }
-
-    override suspend fun reportStatus(text: String, key: String, refresh: (() -> String)?) {
-        messages.report(text, key, refresh)
-    }
-
-    override suspend fun markCompleted(event: ChatMessageEvent) {
-        updateReaction(event, PROCESSING_REACTION, add = false)
-        updateReaction(event, COMPLETED_REACTION, add = true)
-    }
-
-    override suspend fun markFailed(event: ChatMessageEvent) {
-        updateReaction(event, PROCESSING_REACTION, add = false)
-    }
-
-    private suspend fun updateReaction(
-        event: ChatMessageEvent,
-        emoji: String,
-        add: Boolean,
-    ) {
-        runCatching { updateReaction.invoke(event, emoji, add) }
-            .onFailure { log.warn("Discord processing reaction update failed", it) }
-    }
-
-    override suspend fun deliver(
-        response: AgentResponse,
-        metadata: ResponseMetadata,
-    ): PublishedMessage {
-        val uploaded =
-            response.attachments.mapNotNull { attachment ->
-                try {
-                    log.info("Uploading Discord reply attachment name={}", attachment.name)
-                    upload(attachment)
-                } catch (error: IOException) {
-                    log.warn(
-                        "Discord reply attachment upload failed for {}",
-                        attachment.name,
-                        error,
-                    )
-                    null
-                } catch (error: ErrorResponseException) {
-                    log.warn(
-                        "Discord reply attachment upload failed for {}",
-                        attachment.name,
-                        error,
-                    )
-                    null
-                }
-            }
-        val replyText =
-            response.text.takeUnless {
-                it.isBlank() || it.contains(SystemPromptBuilder.NO_REPLY_MARKER)
-            }
-        val text = replyText.orEmpty()
-
-        if (text.isBlank()) {
-            val timestamp = Clock.System.now().toEpochMilliseconds()
-            return uploaded.lastOrNull()?.let { PublishedMessage(it.id, it.createdAtMs) }
-                ?: PublishedMessage("no_reply:$timestamp", timestamp)
-        }
-
-        val statusSubtext =
-            metadata
-                .statusLine()
-                ?.takeIf { it.isNotBlank() }
-                ?.lineSequence()
-                ?.joinToString(prefix = "\n\n", separator = "\n") { "-# $it" }
-                .orEmpty()
-        val parts = renderer.render("discord", text)
-        var sent: DiscordSentMessage? = null
-        parts.forEachIndexed { index, part ->
-            if (part.payload != null) {
-                log.info("Posting rendered Discord card")
-                sent = sendCard(part.payload)
-            } else {
-                val content =
-                    part.text.orEmpty() + if (index == parts.lastIndex) statusSubtext else ""
-                if (content.isNotBlank()) {
-                    splitDiscordMessage(content).forEach { sent = send(it) }
-                }
+internal suspend fun JDA.projectChannel(source: ChatSourceScope): MessageChannel {
+    val dmUserId = source.dmUserId ?: return guildChannel(source.channelId)
+    return getPrivateChannelById(source.channelId)
+        ?: withContext(Dispatchers.IO) {
+            openPrivateChannelById(dmUserId).complete().also {
+                log.info("Reopened Discord DM {}", it.id)
             }
         }
-        if (parts.lastOrNull()?.payload != null && statusSubtext.isNotBlank()) {
-            splitDiscordMessage(statusSubtext).forEach { sent = send(it) }
-        }
-        val last = checkNotNull(sent)
-        return PublishedMessage(last.id, last.createdAtMs)
-    }
-
-    private companion object {
-        const val PROCESSING_REACTION = "👀"
-        const val COMPLETED_REACTION = "✅"
-    }
 }
+
+internal fun JDA.guildChannel(channelId: String): GuildMessageChannel =
+    checkNotNull(getChannelById(GuildMessageChannel::class.java, channelId)) {
+        "Discord channel $channelId is not active or visible."
+    }
 
 internal fun startDiscordTypingHeartbeat(
     scope: SidekickCoroutineScope,

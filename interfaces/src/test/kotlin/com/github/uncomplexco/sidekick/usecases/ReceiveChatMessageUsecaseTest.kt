@@ -9,13 +9,10 @@ import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.ChatUserDetails
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -29,8 +26,6 @@ import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScop
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
-import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
-import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecision
@@ -49,6 +44,7 @@ import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -214,6 +210,7 @@ class ReceiveChatMessageUsecaseTest {
             assertEquals(ReceiveChatMessageUsecase.Result.Unsubscribed, result)
             assertTrue(harness.dispatched.isEmpty())
             assertEquals(listOf("Unsubscribed. Mention me to resume"), chat.replies)
+            assertTrue(chat.openedEvents.isEmpty())
             assertEquals(emptyList(), chat.lifecycleEvents)
             assertEquals(emptyList(), chat.requestedProjects)
             assertEquals(emptyList(), chat.requestedUsers)
@@ -877,29 +874,17 @@ class ReceiveChatMessageUsecaseTest {
     @Test
     fun `unsubscribe removes link and completes when ack delivery fails`() = runBlocking {
         // Arrange
-        val harness = ChatAdmissionFixture()
+        val attemptedReplies = mutableListOf<String>()
+        val harness =
+            ChatAdmissionFixture(
+                deliverReply = { response ->
+                    attemptedReplies += response.text
+                    error("Slack unreachable")
+                }
+            )
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
         harness.subscribe(thread)
-        val base = StubChatAdapter()
-        val attemptedReplies = mutableListOf<String>()
-        val failingAckChat =
-            object : ChatPlatformAdapter by base {
-                override fun openTurn(event: ChatMessageEvent) =
-                    base.output.copy(
-                        adapter = this,
-                        delivery =
-                            object : ResponseDelivery {
-                                override suspend fun deliver(
-                                    response: AgentResponse,
-                                    metadata: ResponseMetadata,
-                                ): PublishedMessage {
-                                    attemptedReplies += response.text
-                                    error("Slack unreachable")
-                                }
-                            },
-                    )
-            }
 
         // Act
         val result =
@@ -907,7 +892,7 @@ class ReceiveChatMessageUsecaseTest {
                 ReceiveChatMessageUsecase.Command(
                     thread,
                     message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
-                    failingAckChat,
+                    harness.chat,
                 )
             )
 
@@ -921,37 +906,27 @@ class ReceiveChatMessageUsecaseTest {
     @Test
     fun `unsubscribe propagates cancellation during ack delivery`() = runBlocking {
         // Arrange
-        val harness = ChatAdmissionFixture()
+        val cancellation = CancellationException("cancelled ack")
+        val harness = ChatAdmissionFixture(deliverReply = { throw cancellation })
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
         harness.subscribe(thread)
-        val base = StubChatAdapter()
-        val cancellingAckChat =
-            object : ChatPlatformAdapter by base {
-                override fun openTurn(event: ChatMessageEvent) =
-                    base.output.copy(
-                        adapter = this,
-                        delivery =
-                            object : ResponseDelivery {
-                                override suspend fun deliver(
-                                    response: AgentResponse,
-                                    metadata: ResponseMetadata,
-                                ): PublishedMessage = throw CancellationException("cancelled ack")
-                            },
-                    )
-            }
 
-        // Act / Assert
-        assertFailsWith<CancellationException> {
-            harness.usecase.execute(
-                ReceiveChatMessageUsecase.Command(
-                    thread,
-                    message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
-                    cancellingAckChat,
+        // Act
+        val error =
+            assertFailsWith<CancellationException> {
+                harness.usecase.execute(
+                    ReceiveChatMessageUsecase.Command(
+                        thread,
+                        message("m1", "<@UBOT> unsubscribe", IncomingMessageType.EXPLICIT_MENTION),
+                        harness.chat,
+                    )
                 )
-            )
-        }
+            }
         harness.joinTurns()
+
+        // Assert
+        assertSame(cancellation, error)
         assertTrue(harness.dispatched.isEmpty())
         assertEquals(emptySet(), harness.chatSessions.subscriptions.findSessionUids(source))
     }
@@ -985,7 +960,7 @@ class ReceiveChatMessageUsecaseTest {
                 },
             )
         private val coordinator =
-            TurnCoordinator(sessions, participation, agent, StubSkillsCatalog())
+            TurnCoordinator(sessions, participation, agent, StubSkillsCatalog(), chat.turnFactory)
         private val ingress =
             ChatIngressFixture(
                 SidekickCoroutineScope(CoroutineScope(scopeJob)),
@@ -994,6 +969,7 @@ class ReceiveChatMessageUsecaseTest {
                 chatSessions,
                 projectsRepo,
                 usersService(),
+                chat.turnFactory,
             )
         val usecase = ingress.receive
         val inbox = ingress.inbox

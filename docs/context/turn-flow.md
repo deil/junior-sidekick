@@ -130,7 +130,6 @@ The adapter owns Slack-specific work:
 - Ignoring Sidekick's own messages.
 - Ignoring Slack `message.*` events whose mention is owned by `app_mention`.
 - Mapping Slack payloads to `IncomingMessage` and `ChatConversationId`.
-- Turn activity and response delivery through `TurnLifecycle`, `ResponseDelivery`, and `SlackTurnOutput`.
 
 Application code should not need raw Slack payloads after this stage.
 
@@ -146,6 +145,12 @@ It returns:
 - `Result.ProjectDiscoveryFailed`
 
 Admission selects the session, handles live explicit-mention unsubscribe commands immediately outside queued work, discovers or loads the channel's Project, subscribes invited sessions, and records each accepted message's author before enqueueing. A Slack root mention or root DM creates a session from the message id. A Slack thread message maps to the session for its thread root.
+
+### Turn output
+
+`application.turn.TurnFactory` takes a `ChatPlatform` key and a source event for interactive turns and reply-only delivery, or a destination for automation. `DefaultTurnFactory` in `interfaces` assembles lifecycle and delivery using Slack's `MethodsClient` or Discord's JDA. `ChatPlatformAdapterFactory` resolves the shared adapters for history and tools; `ChatPlatformAdapter` has no turn construction, lifecycle, or delivery methods.
+
+The first valid event fixes the interactive reply and progress target, and the source channel for Discord history reads. Slack uses the event's thread root or message ID. Discord can use the sender ID to reopen a DM. Steering leaves the target and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
 
 ### Session recording
 
@@ -194,8 +199,6 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 After a complete tool batch, the strategy takes pending input through `AgentInbox`, appends all tool results followed by new user messages, and requests the next model response. An empty drain leaves the session consumer in place. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
 
-The session consumer resolves the shared adapter selected by the Project before draining pending messages. The first event opens an `OutputChannel` and sets the reply and progress destination. It also fixes the source channel for Discord history reads, with the sender ID available to reopen a DM. Steering leaves the destination and history scope in place. Lifecycle reactions use each event's original source, and file ingestion uses the session's workspace.
-
 `TurnCoordinator` checks `inbox.stopRequested(sessionUid)` at the agent's checkpoints and takes steering input through `inbox.drain(sessionUid)`. It decodes `chat:Message` items on both paths. A nonempty steering batch produces an updated `RecordedTurn`.
 
 For each steering message, the coordinator prepares files and skill invocation, records the message through `SessionManager.appendIncomingMessages` under the existing turn ID, and adds processing reactions. Steering bypasses participation classification, including deterministic checks; subscription-command semantics are not separately implemented for steering.
@@ -230,7 +233,7 @@ Example: A tool batch is running when a reply queues. Sidekick handles Stop, the
 
 ### Response delivery and completion
 
-When Sidekick responds, `ResponseDelivery` delivers the response and returns the chat message id/timestamp. Runtime-failure and unsubscribe notifications, status lines, and platform-specific message formatting are owned by its adapter implementation.
+`ResponseDelivery` sends final replies, runtime-failure notifications, and confirmations, and returns the chat message id/timestamp for delivered replies. `TurnLifecycle` handles activity and progress. Ingress sends the unsubscribe confirmation using `TurnFactory.replyDelivery` alone.
 
 After participation returns `Respond`, lifecycle reactions add `eyes` to every batch message. Successful delivery and persistence replace them with completion reactions. Agent or delivery failure removes processing reactions without adding completion reactions. Ignored and skipped batches do not receive processing reactions.
 
@@ -257,6 +260,7 @@ The turn boundary starts when the session Inbox dispatches an admitted batch. It
 - `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/adapters/slack/SlackAppFactory.kt` - Slack event intake and mapping.
 - `interfaces/src/main/kotlin/com/github/uncomplexco/sidekick/usecases/ReceiveChatMessageUsecase.kt` - Ingress admission, project discovery, subscription/unsubscribe handling, author recording, and queueing.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnCoordinator.kt` - Turn orchestration and completion/failure handling.
+- `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnFactory.kt` - Turn output and reply-only delivery port.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/turn/TurnParticipation.kt` - Per-turn participation decision.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/conversation/SessionManager.kt` - Session state operations used during turns.
 - `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/conversation/Models.kt` - `ConversationId`, `ConversationState`, `SessionMessage`, compactions, inflight state.

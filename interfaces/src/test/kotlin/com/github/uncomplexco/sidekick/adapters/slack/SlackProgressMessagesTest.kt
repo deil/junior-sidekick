@@ -40,7 +40,12 @@ class SlackProgressMessagesTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.report("Initial", "todos") { "Stale" }
         runCurrent()
@@ -59,7 +64,12 @@ class SlackProgressMessagesTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.report("Old list", "todos") { "Old refresh" }
         runCurrent()
@@ -80,7 +90,12 @@ class SlackProgressMessagesTest {
         // Arrange
         val api = SlackActivityApi { testScheduler.currentTime }
         val messages =
-            SlackProgressMessages(api.client, "C123", null, SidekickCoroutineScope(backgroundScope))
+            SlackProgressMessages(
+                api.client,
+                "C123",
+                "1700000000.000",
+                SidekickCoroutineScope(backgroundScope),
+            )
         messages.begin()
         messages.report("Initial", "todos") { "Stale" }
         runCurrent()

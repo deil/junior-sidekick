@@ -20,5 +20,7 @@ Project-level glossary for `sidekick` terms that should be used consistently in 
 
 | Term | Definition | Aliases to avoid |
 |------|-----------|-----------------|
-| **Automation** | Project-owned instructions and a trigger that start an isolated Sidekick run and post its result to the owning channel. Scheduled triggers are currently supported. | Scheduled job, cron, routine |
-| **Automation run** | One firing of an automation. Each run uses a fresh Session and does not inherit history from earlier runs. | Scheduled run, job, execution |
+| **Automation** | Project-owned instructions and a trigger. When the automation fires, Sidekick runs the instructions and posts the result to the owning channel. Scheduled triggers are currently supported. | Scheduled job, cron, routine |
+| **Automation run** | One firing of an automation. The run is the fresh, headless session for that firing. It inherits no history from earlier runs. | Scheduled run, job, execution |
+
+SQLite uses separate primary keys (`automation_runs.id` and `sessions.id`). The unique foreign key `automation_runs.session_id` references `sessions.id`. The session UID (`sessions.uid`) is `<project.uid>:automation_<automation.uid>_<claim_epoch_ms>`, where `claim_epoch_ms` is `automation.lastRunAt.toEpochMilli()`.

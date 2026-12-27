@@ -62,7 +62,7 @@ The scheduler reads projects with automations in SQLite. Scheduled dispatch uses
 
 ## Scheduled execution
 
-The scheduler checks the current minute once per minute; missed occurrences are not replayed. Loading during a matching minute can make an automation eligible in that minute.
+Scheduled dispatch is enabled only for Slack. The scheduler checks the current minute once per minute; missed occurrences are not replayed. Loading during a matching minute can make an automation eligible in that minute.
 
 A scheduled automation is eligible when enabled, its cron matches the current minute, its previous claim predates that occurrence, and its cooldown has elapsed. Cooldown uses minute-truncated timestamps and is fixed at one hour. Long runs may overlap once the cooldown permits another run.
 
@@ -70,13 +70,13 @@ Claims persist `last_run_at` and `updated_at` before dispatch. Project-local loc
 
 **Claimed occurrences are consumed even if dispatch or execution fails.** There are no automatic retries or durable execution queue; a process crash after claiming can lose that occurrence.
 
-Each firing creates a unique session (`automation_<uid>_<claim-timestamp>` within the project) and executes a first-class automated Turn trigger. It bypasses inbound-message admission and participation classification, reusing normal agent execution, tool registration, persistence, and failure handling.
+Each firing creates a unique session (`automation_<uid>_<claim-timestamp>` within the project) and calls `TurnCoordinator.runAutomation`. It bypasses inbound-message admission and participation classification, reusing normal agent execution, tool registration, persistence, and failure handling.
 
 Runs receive normal system instructions, configured model behavior, project context, and tools including skills, subagents, MCP, and bash when configured. They do not inherit earlier runs' messages, compactions, settings, attachments, or work files.
 
-Automated turns are headless: `Todo` updates stay in memory without publishing progress lists. Final answers and normal Turn failures post as root channel messages through the Chat adapter.
+Automated turns are headless: `Todo` updates stay in memory and the turn publishes no chat progress. `TurnFactory.automation` pairs the run lifecycle with standalone delivery using `run.project.adapter` and the channel in `run.project.externalRefId`. Final answers and normal turn failures post as root channel messages.
 
-Automation run history tracks when each run starts and finishes. Conversation history belongs to each run's isolated session. A recorded finish means execution ended, whether it succeeded, failed, or was cancelled.
+`RunAutomationUsecase` creates the run lifecycle. It records the start before setting up output and calling the coordinator, and records the finish in cleanup even if setup or execution fails or is cancelled. Conversation history belongs to each run's isolated session.
 
 Automated runs follow normal turn limits and session behavior. There is no run-status API. Scheduled runs skip the channel metadata refresh used for incoming messages.
 
@@ -91,4 +91,4 @@ minute tick -> AutomationService.claimDueRuns
             -> RunAutomationUsecase -> fresh Session -> agent Turn -> root reply
 ```
 
-`core` owns models, services, ports, and SQLite adapters. `tools` owns management tools and registration. `interfaces` owns the Spring scheduler, run use case, and Slack dispatch/delivery.
+`core` owns models, services, ports, and SQLite adapters. `tools` owns management tools and registration. `interfaces` owns the Spring scheduler, run use case, Slack dispatch gate, and native delivery.

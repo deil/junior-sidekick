@@ -20,7 +20,6 @@ import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
@@ -30,8 +29,6 @@ import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMes
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.DiscordThreadHistoryPage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
-import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SlackApiClient
@@ -40,7 +37,6 @@ import com.github.uncomplexco.sidekick.application.chat.SlackUserInfoResponse
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.WeeklyStatsService
@@ -104,7 +100,7 @@ class ToolCatalogFixture(
 
     fun execution(
         id: String = "parent",
-        chat: ChatPlatformAdapter = CatalogSlackChat(),
+        chat: CatalogChat = CatalogSlackChat(),
         servers: List<ConnectedMcpServer> = emptyList(),
         headless: Boolean = false,
         conversationId: ConversationId = ConversationId("C123", "1.23"),
@@ -118,18 +114,6 @@ class ToolCatalogFixture(
                 directory("global"),
                 directory("$id/work"),
                 directory("project"),
-            )
-        val event =
-            ChatMessageEvent(
-                chatChannelId,
-                conversationId.threadId,
-                IncomingMessage(
-                    "message-$id",
-                    1,
-                    MessageAuthor("user", "Requester"),
-                    "Request",
-                    IncomingMessageType.EXPLICIT_MENTION,
-                ),
             )
         val turn =
             TurnContext(
@@ -148,7 +132,7 @@ class ToolCatalogFixture(
             )
         return ToolExecutionContext(
             turn,
-            chat.openTurn(event),
+            chat.outputChannel,
             ReplyAttachmentCollector(
                 conversationId.channelId,
                 LocalWorkspaceFilesystem(paths),
@@ -165,10 +149,6 @@ open class CatalogChat : ChatPlatformAdapter {
     override val botUsername = "USIDEKICK"
     val output = CatalogOutput()
     open val outputChannel = OutputChannel(delivery = output, lifecycle = output, adapter = this)
-
-    override fun openTurn(event: ChatMessageEvent): OutputChannel = outputChannel
-
-    override fun openTurn(destination: ChatDestination): OutputChannel = outputChannel
 
     override suspend fun ingestFiles(
         conversationId: ConversationId,
@@ -221,7 +201,7 @@ class CatalogOutput : TurnLifecycle, ResponseDelivery {
     val statusMessages = mutableListOf<Pair<String, String>>()
     val statusRefreshes = mutableMapOf<String, () -> String>()
 
-    override fun begin() = Unit
+    override suspend fun begin() = Unit
 
     override fun progress(text: String?) {
         progress += text
@@ -233,7 +213,7 @@ class CatalogOutput : TurnLifecycle, ResponseDelivery {
         refresh?.let { statusRefreshes[key] = it }
     }
 
-    override fun end() = Unit
+    override suspend fun end() = Unit
 
     override suspend fun markProcessing(event: ChatMessageEvent) = Unit
 

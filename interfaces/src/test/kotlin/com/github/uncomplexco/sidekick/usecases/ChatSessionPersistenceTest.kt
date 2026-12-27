@@ -880,7 +880,7 @@ class ChatSessionPersistenceTest {
             val usecase =
                 ChatIngressFixture(
                     SidekickCoroutineScope(CoroutineScope(job)),
-                    TurnCoordinator(sessions, participation, agent, skills),
+                    TurnCoordinator(sessions, participation, agent, skills, chat.turnFactory),
                     chat,
                     ChatSubscriptions(
                         persistence.sessions,
@@ -891,6 +891,7 @@ class ChatSessionPersistenceTest {
                     usersService(),
                     persistence.sessions,
                     persistence.inbox,
+                    chat.turnFactory,
                 )
             return IngressRunner(usecase.receive, job)
         }

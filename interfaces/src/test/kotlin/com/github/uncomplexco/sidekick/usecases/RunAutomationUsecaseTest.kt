@@ -1,15 +1,16 @@
 package com.github.uncomplexco.sidekick.usecases
 
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
 import com.github.uncomplexco.sidekick.application.core.CreateAutomation
 import com.github.uncomplexco.sidekick.application.core.Session
 import com.github.uncomplexco.sidekick.application.core.scheduledTrigger
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
-import com.github.uncomplexco.sidekick.application.turn.TurnTrigger
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.github.uncomplexco.sidekick.ports.AutomationRunsRepository
 import com.github.uncomplexco.sidekick.testing.AutomationFixture
 import com.github.uncomplexco.sidekick.testing.CommittedAutomationRun
+import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.automationFixture
 import java.nio.file.Path
 import java.time.Instant
@@ -37,23 +38,24 @@ class RunAutomationUsecaseTest {
             val fixture = automationFixture(dir)
             val first = createAndClaim(fixture)
             val second = fixture.service.claimDueRuns(SECOND_CLAIM).single()
-            val handedOff = mutableListOf<TurnTrigger.Automated>()
+            val handedOffConversations = mutableListOf<ConversationId>()
+            val handedOffClaimTimes = mutableListOf<Long>()
             val sessionsAtHandoff = mutableListOf<List<Session>>()
             val runsAtHandoff = mutableListOf<CommittedAutomationRun>()
             val coordinator =
                 mock(TurnCoordinator::class.java) { invocation ->
-                    handedOff += invocation.getArgument<TurnTrigger.Automated>(0)
+                    handedOffConversations += invocation.getArgument<ConversationId>(0)
+                    handedOffClaimTimes += invocation.getArgument<Long>(3)
                     sessionsAtHandoff += fixture.committedSessions()
                     runsAtHandoff += fixture.committedAutomationRuns().last()
                     null
                 }
             val usecase = usecase(fixture, coordinator)
-            val chat = mock(ChatPlatformAdapter::class.java)
 
             val beforeDispatch = Instant.now()
-            usecase.run(first, chat)
+            usecase.run(first)
             val firstFinished = fixture.committedAutomationRuns().single()
-            usecase.run(second, chat)
+            usecase.run(second)
             val afterDispatch = Instant.now()
 
             val sessions = fixture.committedSessions()
@@ -66,10 +68,10 @@ class RunAutomationUsecaseTest {
                 ),
                 sessions.map { it.uid },
             )
-            assertEquals(sessions.map { it.uid }, handedOff.map { it.conversationId.lockKey() })
+            assertEquals(sessions.map { it.uid }, handedOffConversations.map { it.lockKey() })
             assertEquals(
                 listOf(FIRST_CLAIM.toEpochMilli(), SECOND_CLAIM.toEpochMilli()),
-                handedOff.map { it.startedAtMs },
+                handedOffClaimTimes,
             )
             assertEquals(listOf(sessions.take(1), sessions), sessionsAtHandoff)
             assertEquals(
@@ -95,14 +97,35 @@ class RunAutomationUsecaseTest {
         val coordinator = mock(TurnCoordinator::class.java) { throw failure }
 
         val thrown =
-            assertFailsWith<IllegalStateException> {
-                usecase(fixture, coordinator).run(run, mock(ChatPlatformAdapter::class.java))
-            }
+            assertFailsWith<IllegalStateException> { usecase(fixture, coordinator).run(run) }
 
         assertSame(failure, thrown)
         val persisted = fixture.committedAutomationRuns().single()
         assertTrue(requireNotNull(persisted.finishedAt) in persisted.startedAt..Instant.now())
     }
+
+    @Test
+    fun `failure opening automation output finishes the committed run and propagates unchanged`() =
+        runBlocking {
+            val fixture = automationFixture(dir)
+            val run = createAndClaim(fixture)
+            val failure = IllegalStateException("Could not open automation output")
+            var runAtOutputCreation: CommittedAutomationRun? = null
+            val turnFactory =
+                mock(TurnFactory::class.java) {
+                    runAtOutputCreation = fixture.committedAutomationRuns().single()
+                    throw failure
+                }
+            val coordinator = mock(TurnCoordinator::class.java) { error("Unexpected turn") }
+            val usecase = usecase(fixture, coordinator, turnFactory = turnFactory)
+
+            val thrown = assertFailsWith<IllegalStateException> { usecase.run(run) }
+
+            assertSame(failure, thrown)
+            val persisted = fixture.committedAutomationRuns().single()
+            assertEquals(persisted.copy(finishedAt = null), runAtOutputCreation)
+            assertTrue(requireNotNull(persisted.finishedAt) in persisted.startedAt..Instant.now())
+        }
 
     @Test
     fun `cancelling the dispatch finishes the run before propagating cancellation`() = runBlocking {
@@ -117,11 +140,10 @@ class RunAutomationUsecaseTest {
                 throw cancellation
             }
         val usecase = usecase(fixture, coordinator)
-        val chat = mock(ChatPlatformAdapter::class.java)
         dispatch =
             launch(start = CoroutineStart.LAZY) {
                 try {
-                    usecase.run(run, chat)
+                    usecase.run(run)
                 } catch (error: CancellationException) {
                     thrown = error
                     throw error
@@ -145,8 +167,7 @@ class RunAutomationUsecaseTest {
 
         val thrown =
             assertFailsWith<IllegalStateException> {
-                usecase(fixture, coordinator, automationRuns)
-                    .run(run, mock(ChatPlatformAdapter::class.java))
+                usecase(fixture, coordinator, automationRuns).run(run)
             }
 
         assertEquals(failure.message, thrown.message)
@@ -170,8 +191,7 @@ class RunAutomationUsecaseTest {
 
         val thrown =
             assertFailsWith<IllegalStateException> {
-                usecase(fixture, coordinator, automationRuns)
-                    .run(run, mock(ChatPlatformAdapter::class.java))
+                usecase(fixture, coordinator, automationRuns).run(run)
             }
 
         assertSame(turnFailure, thrown)
@@ -190,7 +210,7 @@ class RunAutomationUsecaseTest {
                 null
             }
 
-        usecase(fixture, coordinator).run(run, mock(ChatPlatformAdapter::class.java))
+        usecase(fixture, coordinator).run(run)
 
         assertEquals(emptyList(), fixture.service.list(run.project.uid))
         val persisted = fixture.committedAutomationRuns().single()
@@ -215,7 +235,15 @@ class RunAutomationUsecaseTest {
         fixture: AutomationFixture,
         coordinator: TurnCoordinator,
         automationRuns: AutomationRunsRepository = fixture.automationRuns,
-    ) = RunAutomationUsecase(coordinator, fixture.sessions, automationRuns, fixture.transactions)
+        turnFactory: TurnFactory = StubChatAdapter().turnFactory,
+    ) =
+        RunAutomationUsecase(
+            coordinator,
+            fixture.sessions,
+            automationRuns,
+            fixture.transactions,
+            turnFactory,
+        )
 
     private companion object {
         val FIRST_CLAIM: Instant = Instant.parse("2024-01-01T00:00:00Z")

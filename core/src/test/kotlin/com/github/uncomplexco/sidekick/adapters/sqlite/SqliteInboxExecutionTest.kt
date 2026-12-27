@@ -4,6 +4,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.Inbox
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
@@ -90,14 +91,11 @@ class SqliteInboxExecutionTest {
                     >()
                 val slack: ChatPlatformAdapter = StubChatAdapter()
                 val discord = StubChatAdapter(platform = ChatPlatform.DISCORD)
-                var adapters: Map<ChatPlatform, ChatPlatformAdapter> =
-                    mapOf(ChatPlatform.DISCORD to discord)
+                val adapters = mutableListOf<ChatPlatformAdapter>(discord)
+                val chatAdapters = ChatPlatformAdapterFactory(adapters)
                 fun newInbox(repository: SqliteInboxRepository) =
-                    Inbox(scope, repository, sessions, projects, { adapters[it] }) {
-                        id,
-                        events,
-                        chat,
-                        _ ->
+                    Inbox(scope, repository, sessions, projects, chatAdapters) { id, events, chat, _
+                        ->
                         handled += Triple(id, events.map(InboxItem::chatEvent), chat)
                     }
                 val inbox = newInbox(repository)
@@ -122,7 +120,7 @@ class SqliteInboxExecutionTest {
                     assertEquals(emptyList(), inbox.drain(sessionUid))
                     assertEquals(2, pending(jdbc, session.id))
                     inbox.requestStop(sessionUid)
-                    adapters = mapOf(ChatPlatform.DISCORD to discord, ChatPlatform.SLACK to slack)
+                    adapters += slack
 
                     val reopenedSource = configuration.sidekickDataSource(config)
                     val reopenedJdbc = configuration.sidekickJdbcClient(reopenedSource)
@@ -167,7 +165,7 @@ class SqliteInboxExecutionTest {
                     repository,
                     sessions,
                     projects,
-                    findChat = mapOf(ChatPlatform.SLACK to chat)::get,
+                    chatAdapters = ChatPlatformAdapterFactory(listOf(chat)),
                 ) { _, events, _, _ ->
                     batches += events.map(InboxItem::chatEvent)
                     active.complete(Unit)

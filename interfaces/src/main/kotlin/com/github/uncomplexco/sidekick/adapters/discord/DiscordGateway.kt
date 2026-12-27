@@ -220,17 +220,20 @@ class DiscordConfiguration {
     @Bean
     internal fun discordPlatform(
         discordGateway: JDA,
-        scope: SidekickCoroutineScope,
         virtualPathsFactory: VirtualPathsFactory,
         imageSummarizer: ImageSummarizer,
-        renderer: ChatUiRenderer,
     ) =
         DiscordPlatformService(
             discordGateway,
             ChatFileIngestor(virtualPathsFactory, imageSummarizer),
-            scope,
-            renderer,
         )
+
+    @Bean
+    internal fun discordMessages(
+        discordGateway: JDA,
+        scope: SidekickCoroutineScope,
+        renderer: ChatUiRenderer,
+    ) = DiscordMessages(discordGateway, scope, renderer)
 
     @Bean
     internal fun discordIngress(

@@ -7,18 +7,10 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.serialization.kotlinx.KotlinxSerializer
-import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.koog.QueuedPromptExecutor
 import com.github.uncomplexco.sidekick.application.agent.openRouterExecutor
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
-import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
-import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.OutputChannel
-import com.github.uncomplexco.sidekick.application.chat.PublishedMessage
 import com.github.uncomplexco.sidekick.application.chat.SubagentStatus
 import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
@@ -28,10 +20,9 @@ import com.github.uncomplexco.sidekick.application.core.Task
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.application.turn.ConversationHistory
-import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
-import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.testing.CancellingSubagentRunner
+import com.github.uncomplexco.sidekick.testing.CatalogOutput
 import com.github.uncomplexco.sidekick.testing.FailingSubagentRunner
 import com.github.uncomplexco.sidekick.testing.RecordingSubagentRunner
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
@@ -209,8 +200,8 @@ class TaskToolTest {
     @Test
     fun `runs subagent with prompt type and status`() {
         val runner = RecordingSubagentRunner("x".repeat(50_010))
-        val chat = RecordingChatPlatform()
-        val tool = tool(runner, chat)
+        val activity = CatalogOutput()
+        val tool = tool(runner, activity)
 
         val result = runBlocking {
             tool.execute(TaskTool.Args(description = "Find owners", prompt = "Inspect the repo"))
@@ -219,14 +210,14 @@ class TaskToolTest {
         assertEquals(listOf("Inspect the repo"), runner.prompts)
         assertEquals(listOf("general"), runner.subagentTypes)
         assertEquals("x".repeat(50_010), result.output)
-        assertEquals(listOf("general task - Find owners", null), chat.continuedWith)
+        assertEquals(listOf("general task - Find owners", null), activity.progress)
     }
 
     @Test
     fun `rejects invalid task arguments before updating status`() {
         val runner = RecordingSubagentRunner("ok")
-        val chat = RecordingChatPlatform()
-        val tool = tool(runner, chat)
+        val activity = CatalogOutput()
+        val tool = tool(runner, activity)
 
         assertThrows<ToolException.ValidationFailure> {
             runBlocking { tool.execute(TaskTool.Args(" ", "Inspect", "general")) }
@@ -248,13 +239,13 @@ class TaskToolTest {
         }
 
         assertEquals(emptyList(), runner.prompts)
-        assertEquals(emptyList(), chat.continuedWith)
+        assertEquals(emptyList(), activity.progress)
     }
 
     @Test
     fun `converts runner failure to tool failure and restores thinking`() {
-        val chat = RecordingChatPlatform()
-        val tool = tool(FailingSubagentRunner(), chat)
+        val activity = CatalogOutput()
+        val tool = tool(FailingSubagentRunner(), activity)
 
         val error =
             assertThrows<ToolException.ValidationFailure> {
@@ -269,7 +260,7 @@ class TaskToolTest {
             },
             Json.parseToJsonElement(error.message),
         )
-        assertEquals(listOf("general task - Find", null), chat.continuedWith)
+        assertEquals(listOf("general task - Find", null), activity.progress)
     }
 
     @Test
@@ -372,9 +363,9 @@ class TaskToolTest {
     @Test
     fun `cancellation propagates and restores thinking without reporting completion`() {
         val cancellation = CancellationException("Cancelled")
-        val chat = RecordingChatPlatform()
+        val activity = CatalogOutput()
         val reported = mutableListOf<AgentUsageStats>()
-        val task = tool(CancellingSubagentRunner(cancellation), chat, reported::add)
+        val task = tool(CancellingSubagentRunner(cancellation), activity, reported::add)
 
         val error =
             assertThrows<CancellationException> {
@@ -382,64 +373,27 @@ class TaskToolTest {
             }
 
         assertSame(cancellation, error)
-        assertEquals(listOf("general task - Find", null), chat.continuedWith)
+        assertEquals(listOf("general task - Find", null), activity.progress)
         assertEquals(emptyList(), reported)
     }
 
     private fun tool(
         runner: SubagentRunner,
-        chat: RecordingChatPlatform = RecordingChatPlatform(),
+        activity: TurnLifecycle = CatalogOutput(),
         onUsage: (AgentUsageStats) -> Unit = {},
         bindTools: suspend (TurnContext) -> ToolRegistry = { ToolRegistry.EMPTY },
-        subagentOutput: TurnLifecycle? = chat.outputChannel.lifecycle,
+        subagentOutput: TurnLifecycle? = activity,
     ): TaskTool =
         TaskTool(
             runner = runner,
             taskRecorder = persistence.taskRecorder,
             ctx = turnContext(tempDir),
-            activityReporter = chat.outputChannel.lifecycle,
+            activityReporter = activity,
             availableSubagents = availableSubagents,
             onSubagentCompleted = onUsage,
             bindTools = bindTools,
             subagentOutput = subagentOutput,
         )
-}
-
-private class RecordingChatPlatform : ChatPlatformAdapter {
-    override val platform = ChatPlatform.SLACK
-    override val botUsername = "USIDEKICK"
-    val continuedWith = mutableListOf<String?>()
-    private val output =
-        object : TurnLifecycle, ResponseDelivery {
-            override fun begin() = Unit
-
-            override fun progress(text: String?) {
-                continuedWith += text
-            }
-
-            override fun end() = Unit
-
-            override suspend fun markProcessing(event: ChatMessageEvent) = Unit
-
-            override suspend fun deliver(
-                response: AgentResponse,
-                metadata: ResponseMetadata,
-            ): PublishedMessage = PublishedMessage("reply", 1)
-
-            override suspend fun markCompleted(event: ChatMessageEvent) = Unit
-
-            override suspend fun markFailed(event: ChatMessageEvent) = Unit
-        }
-    val outputChannel = OutputChannel(delivery = output, lifecycle = output, adapter = this)
-
-    override fun openTurn(event: ChatMessageEvent): OutputChannel = outputChannel
-
-    override fun openTurn(destination: ChatDestination): OutputChannel = outputChannel
-
-    override suspend fun ingestFiles(
-        conversationId: ConversationId,
-        files: List<IncomingChatFile>,
-    ): List<IncomingChatFile> = files
 }
 
 private fun turnContext(tempDir: Path): TurnContext =

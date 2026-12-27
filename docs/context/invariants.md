@@ -34,19 +34,19 @@ Scope: Slack and Discord ingress through `Inbox`, `TurnCoordinator`, and the `Si
 
 - **Guarantee:** A root mention or root DM uses its own `ts` as the session thread; replies use `thread_ts`. Each root DM is independent. Legacy channel-wide DM history is left in place and is not loaded by new roots.
 - **Why:** A root and its replies share continuity while another root in the same Slack channel can start independent work.
-- **How:** Admission and `SlackPlatformService.openTurn` use the thread root or the message ID. For example, root `(D123, ts=M1, thread_ts=null)` and reply `(D123, ts=M2, thread_ts=M1)` use UID `D123:M1` and source `slack:Thread` / `D123:M1`. Generic DM handlers take roots; the Slack Assistant path takes threaded DMs. See [Slack thread identifiers](interfaces/slack/slack.md#thread-identifiers).
+- **How:** Admission and `TurnFactory.interactive` use the thread root or the message ID. For example, root `(D123, ts=M1, thread_ts=null)` and reply `(D123, ts=M2, thread_ts=M1)` use UID `D123:M1` and source `slack:Thread` / `D123:M1`. Generic DM handlers take roots; the Slack Assistant path takes threaded DMs. See [Slack thread identifiers](interfaces/slack/slack.md#thread-identifiers).
 
 ## 14. Projectless sessions are outside normal chat dispatch
 
 - **Guarantee:** `Session.projectId` is nullable for isolated non-chat execution, such as headless task sessions. Waking a projectless session does not dispatch its queued input. Scheduled automations are project-linked but use a fresh headless session for each run.
 - **Why:** Neither isolated work nor scheduled output should inherit a live chat's history or steering.
-- **How:** Inbox needs a Project to select a chat adapter. `RunAutomationUsecase` creates a new session, then invokes `TurnTrigger.Automated` directly with an owning-channel destination, without chat subscription, participation, or Inbox steering/Stop.
+- **How:** Inbox needs a Project to select a chat adapter. `RunAutomationUsecase` creates a new session and sets up [standalone delivery to the owning channel](tools/automations.md#scheduled-execution) before calling `TurnCoordinator.runAutomation`, without chat subscription, participation, or Inbox steering/Stop.
 
 ## 17. The session's project determines its chat platform
 
-- **Guarantee:** The platform is independent of the incoming event type. All turns on a platform use the shared adapter. Per-turn output state belongs to the turn.
+- **Guarantee:** The platform is independent of the incoming event type. Turns on a platform share its adapter for history and tools. Per-turn lifecycle and delivery state belong to the turn.
 - **Why:** Subscriptions determine which events reach the session. They cannot select a different UI or change another turn's progress state.
-- **How:** `Inbox.consume` resolves UID → `Session.projectId` → `Project.adapter` → `findChat` once per consumer. Spring supplies shared adapters. `openTurn` creates a fresh `OutputChannel` for each batch with a reference to the adapter that opened it.
+- **How:** `Inbox.consume` resolves UID → `Session.projectId` → `Project.adapter` → `ChatPlatformAdapterFactory.find` once per consumer. `TurnFactory.interactive` creates a fresh `OutputChannel` from the project's platform and the first valid event in each batch.
 
 ## 19. Each pending row can be consumed only once, in enqueue order
 
@@ -58,4 +58,4 @@ Scope: Slack and Discord ingress through `Inbox`, `TurnCoordinator`, and the `Si
 
 - **Guarantee:** Sidekick reports activity. Slack controls button visibility and sends the `agent_session_stopped` event when subscribed.
 - **Why:** The button can appear or disappear independently of local execution. Its visibility cannot establish whether a turn is running.
-- **How:** `SlackTurnOutput.progress` sets and renews `processing` for the thread via `agents.sessions.setStatus`. Ending activity cancels renewal and requests `active`.
+- **How:** `SlackTurnLifecycle.progress` sets and renews `processing` for the thread via `agents.sessions.setStatus`. Ending activity cancels renewal and requests `active`.

@@ -116,11 +116,11 @@ class HeadlessTaskRunner(
     private object HeadlessOutput : TurnLifecycle, ResponseDelivery {
         val channel = OutputChannel(delivery = this, lifecycle = this, adapter = null)
 
-        override fun begin() = Unit
+        override suspend fun begin() = Unit
 
         override fun progress(text: String?) = Unit
 
-        override fun end() = Unit
+        override suspend fun end() = Unit
 
         override suspend fun markProcessing(event: ChatMessageEvent) = Unit
 

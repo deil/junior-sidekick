@@ -1,7 +1,10 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
+import com.github.uncomplexco.sidekick.adapters.chat.DefaultTurnFactory
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.slack.api.RequestConfigurator
 import com.slack.api.methods.MethodsClient
 import com.slack.api.methods.request.agents.sessions.AgentsSessionsSetStatusRequest
@@ -30,21 +33,26 @@ import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import org.mockito.Mockito.mock
 
-internal fun slackPlatformForOutputTests(client: MethodsClient, scope: SidekickCoroutineScope) =
-    SlackPlatformService(
-        client,
-        SlackApiClientImpl(),
-        mock(SlackFileIngestor::class.java),
-        scope,
-        "USIDEKICK",
-        "B123",
-    )
-
-internal fun slackTurnOutput(
+internal fun slackTurnFactoryForOutputTests(
     client: MethodsClient,
-    destination: ChatDestination,
     scope: SidekickCoroutineScope,
-) = SlackTurnOutput(slackPlatformForOutputTests(client, scope), destination)
+): TurnFactory {
+    val slack =
+        SlackPlatformService(
+            client,
+            SlackApiClientImpl(),
+            mock(SlackFileIngestor::class.java),
+            "USIDEKICK",
+            "B123",
+        )
+
+    return DefaultTurnFactory(
+        ChatPlatformAdapterFactory(listOf(slack)),
+        scope,
+        ChatUiRenderer(),
+        slackClient = client,
+    )
+}
 
 /** Slack API edge double. Processing expires after an hour; replies do not clear it. */
 internal class SlackActivityApi(private val now: () -> Long) {

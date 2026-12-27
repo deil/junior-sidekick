@@ -3,7 +3,6 @@ package com.github.uncomplexco.sidekick.testing
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.chat.ChannelVisibility
 import com.github.uncomplexco.sidekick.application.chat.ChatChannelDetails
-import com.github.uncomplexco.sidekick.application.chat.ChatDestination
 import com.github.uncomplexco.sidekick.application.chat.ChatMessage
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
@@ -16,6 +15,7 @@ import com.github.uncomplexco.sidekick.application.chat.TurnLifecycle
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
+import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 
 class StubChatAdapter(
     private val profiles: Map<String, ChatUserDetails> = emptyMap(),
@@ -36,7 +36,7 @@ class StubChatAdapter(
     override val botUsername = "UBOT"
     private val turnOutput =
         object : TurnLifecycle, ResponseDelivery {
-            override fun begin() {
+            override suspend fun begin() {
                 lifecycleEvents += "begin"
             }
 
@@ -44,7 +44,7 @@ class StubChatAdapter(
                 lifecycleEvents += "progress"
             }
 
-            override fun end() {
+            override suspend fun end() {
                 lifecycleEvents += "end"
             }
 
@@ -71,13 +71,7 @@ class StubChatAdapter(
             }
         }
     val output = OutputChannel(delivery = turnOutput, lifecycle = turnOutput, adapter = this)
-
-    override fun openTurn(event: ChatMessageEvent): OutputChannel {
-        openedEvents += event
-        return output
-    }
-
-    override fun openTurn(destination: ChatDestination): OutputChannel = output
+    val turnFactory: TurnFactory = StubTurnFactory(output, openedEvents)
 
     override suspend fun loadHistory(
         event: ChatMessageEvent,

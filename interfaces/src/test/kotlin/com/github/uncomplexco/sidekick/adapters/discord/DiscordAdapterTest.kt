@@ -1,6 +1,8 @@
 package com.github.uncomplexco.sidekick.adapters.discord
 
 import com.github.uncomplexco.sidekick.adapters.ChatFileIngestor
+import com.github.uncomplexco.sidekick.adapters.chat.ChatUiRenderer
+import com.github.uncomplexco.sidekick.adapters.chat.DefaultTurnFactory
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentInbox
@@ -14,6 +16,7 @@ import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationKind
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
+import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapterFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatSubscriptions
 import com.github.uncomplexco.sidekick.application.chat.DiscordChannelHistoryMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
@@ -82,7 +85,16 @@ class DiscordAdapterTest {
     @TempDir lateinit var dir: Path
     private val runtimeScope = SidekickCoroutineScope()
     private val gateway = DiscordJdaTestGateway(guildId = "456789012345678901")
-    private val platform by lazy { DiscordPlatformService(gateway.jda, fileIngestor, runtimeScope) }
+    private val platform by lazy { DiscordPlatformService(gateway.jda, fileIngestor) }
+    private val turnFactory by lazy {
+        val renderer = ChatUiRenderer()
+        DefaultTurnFactory(
+            ChatPlatformAdapterFactory(listOf(platform)),
+            runtimeScope,
+            renderer,
+            discord = DiscordMessages(gateway.jda, runtimeScope, renderer),
+        )
+    }
 
     @AfterEach fun closeScope() = runtimeScope.close()
 
@@ -107,7 +119,7 @@ class DiscordAdapterTest {
             gateway.edit(dm, api::edit)
             val ingress =
                 DiscordIngress(platform) { command ->
-                    val turn = command.chat.openTurn(command.event)
+                    val turn = turnFactory.interactive(ChatPlatform.DISCORD, command.event)
                     turn.lifecycle.begin()
                     turn.lifecycle.reportStatus("Pending", "todos")
                     turn.lifecycle.reportStatus("Completed", "todos")
@@ -320,7 +332,7 @@ class DiscordAdapterTest {
             // Arrange
             val reactions = mutableListOf<Triple<String, String, Boolean>>()
             val handler =
-                DiscordTurnOutput(
+                DiscordTurnLifecycle(
                     scope = runtimeScope,
                     updateReaction = { event, emoji, add ->
                         reactions += Triple(event.message.id, emoji, add)
@@ -351,7 +363,7 @@ class DiscordAdapterTest {
     fun `turn reactions move from processing to completed`() = runBlocking {
         val reactions = mutableListOf<Pair<String, Boolean>>()
         val handler =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 scope = runtimeScope,
                 updateReaction = { _, emoji, add -> reactions += emoji to add },
                 send = ::sent,
@@ -368,7 +380,7 @@ class DiscordAdapterTest {
     fun `failed turn removes processing reaction`() = runBlocking {
         val reactions = mutableListOf<Pair<String, Boolean>>()
         val handler =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 scope = runtimeScope,
                 updateReaction = { _, emoji, add -> reactions += emoji to add },
                 send = ::sent,
@@ -386,7 +398,7 @@ class DiscordAdapterTest {
         var starts = 0
         var stops = 0
         val handler =
-            DiscordTurnOutput(
+            DiscordTurnLifecycle(
                 scope = runtimeScope,
                 startTyping = {
                     starts += 1
@@ -452,11 +464,10 @@ class DiscordAdapterTest {
     fun `reply sends complete text in 2000 character chunks and returns last real metadata`() =
         runBlocking {
             val chunks = mutableListOf<String>()
-            val handler =
-                DiscordTurnOutput(runtimeScope) { text ->
-                    chunks += text
-                    DiscordSentMessage("reply-${chunks.size}", 1_000L + chunks.size)
-                }
+            val handler = DiscordResponseDelivery { text ->
+                chunks += text
+                DiscordSentMessage("reply-${chunks.size}", 1_000L + chunks.size)
+            }
 
             val result = handler.deliver(AgentResponse("x".repeat(4_001)))
 
@@ -469,11 +480,10 @@ class DiscordAdapterTest {
     @Test
     fun `reply does not split an emoji surrogate pair`() = runBlocking {
         val chunks = mutableListOf<String>()
-        val handler =
-            DiscordTurnOutput(runtimeScope) { text ->
-                chunks += text
-                DiscordSentMessage("reply", 1)
-            }
+        val handler = DiscordResponseDelivery { text ->
+            chunks += text
+            DiscordSentMessage("reply", 1)
+        }
 
         handler.deliver(AgentResponse("x".repeat(1_999) + "😀"))
 
@@ -484,11 +494,10 @@ class DiscordAdapterTest {
     @Test
     fun `reply renders explicit status line as Discord subtext`() = runBlocking {
         val sent = mutableListOf<String>()
-        val handler =
-            DiscordTurnOutput(runtimeScope) { text ->
-                sent += text
-                DiscordSentMessage("reply", 1)
-            }
+        val handler = DiscordResponseDelivery { text ->
+            sent += text
+            DiscordSentMessage("reply", 1)
+        }
 
         handler.deliver(
             AgentResponse("Try again."),
@@ -501,11 +510,10 @@ class DiscordAdapterTest {
     @Test
     fun `reply renders turn stats as Discord subtext`() = runBlocking {
         val sent = mutableListOf<String>()
-        val handler =
-            DiscordTurnOutput(runtimeScope) { text ->
-                sent += text
-                DiscordSentMessage("reply", 1)
-            }
+        val handler = DiscordResponseDelivery { text ->
+            sent += text
+            DiscordSentMessage("reply", 1)
+        }
 
         handler.deliver(
             AgentResponse("Ready."),
@@ -518,11 +526,10 @@ class DiscordAdapterTest {
     @Test
     fun `marker-only reply with stats is not sent`() = runBlocking {
         var sends = 0
-        val handler =
-            DiscordTurnOutput(runtimeScope) {
-                sends += 1
-                DiscordSentMessage("reply", 1)
-            }
+        val handler = DiscordResponseDelivery {
+            sends += 1
+            DiscordSentMessage("reply", 1)
+        }
 
         val result =
             handler.deliver(
@@ -575,6 +582,7 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
+                    turnFactory = turnFactory,
                 )
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
@@ -592,6 +600,7 @@ class DiscordAdapterTest {
                         usersService(),
                         persistence.sessions,
                         persistence.inbox,
+                        turnFactory,
                     )
                     .receive
             val sent = mutableListOf<String>()
@@ -670,6 +679,7 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
+                    turnFactory = turnFactory,
                 )
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
@@ -687,6 +697,7 @@ class DiscordAdapterTest {
                         usersService(),
                         persistence.sessions,
                         persistence.inbox,
+                        turnFactory,
                     )
                     .receive
             val sent = mutableListOf<String>()
@@ -778,6 +789,7 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
+                    turnFactory = turnFactory,
                 )
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
@@ -789,6 +801,7 @@ class DiscordAdapterTest {
                         chatSessions,
                         InMemoryProjectsRepository(),
                         usersService(),
+                        turnFactory,
                     )
                     .receive
             val sent = mutableListOf<String>()
@@ -888,6 +901,7 @@ class DiscordAdapterTest {
                             )
                         },
                     skills = StubSkillsCatalog(),
+                    turnFactory = turnFactory,
                 )
             val scopeJob = SupervisorJob()
             val scope = SidekickCoroutineScope(CoroutineScope(scopeJob))
@@ -899,6 +913,7 @@ class DiscordAdapterTest {
                         chatSessions,
                         InMemoryProjectsRepository(),
                         usersService(),
+                        turnFactory,
                     )
                     .receive
             val sent = mutableListOf<String>()
