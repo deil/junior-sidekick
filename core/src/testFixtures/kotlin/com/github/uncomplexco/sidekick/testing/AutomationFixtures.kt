@@ -8,12 +8,10 @@ import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteSessionsRepository
 import com.github.uncomplexco.sidekick.adapters.sqlite.SqliteTransactionRunner
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.core.Automation
 import com.github.uncomplexco.sidekick.application.core.AutomationService
 import com.github.uncomplexco.sidekick.application.core.Project
 import com.github.uncomplexco.sidekick.application.core.Projects
 import com.github.uncomplexco.sidekick.application.core.Session
-import com.github.uncomplexco.sidekick.application.core.scheduledTrigger
 import java.nio.file.Path
 import java.time.Clock
 import java.time.Instant
@@ -107,19 +105,4 @@ fun automationFixture(
         AgentConfig("Test", root.resolve("state").toString(), root.resolve("workspace").toString()),
         clock,
         projectExternalRefId,
-    )
-
-fun testAutomation(uid: Int = 32, instructions: String = "Run the report"): Automation =
-    Automation(
-        id = uid.toLong(),
-        projectId = 1L,
-        uid = uid,
-        name = "report",
-        description = null,
-        instructions = instructions,
-        trigger = scheduledTrigger("0 9 * * *", "UTC"),
-        enabled = true,
-        lastRunAt = null,
-        createdAt = Instant.EPOCH,
-        updatedAt = Instant.EPOCH,
     )

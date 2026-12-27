@@ -49,14 +49,17 @@ class SlackAutomationDispatcherTest {
         val turnFactory =
             slackTurnFactoryForOutputTests(api.client, SidekickCoroutineScope(backgroundScope))
         var runDuringExecution: CommittedAutomationRun? = null
+        val sessionManager =
+            SessionManager(
+                FilesystemConversationStateStore(config, ChatPlatform.SLACK),
+                virtualPathsFactory(config, ChatPlatform.SLACK),
+                SessionContextCompactor { _, _, _ -> error("No compaction expected") },
+                ProjectContexts(),
+            )
+        val skills = StubSkillsCatalog()
         val coordinator =
             TurnCoordinator(
-                SessionManager(
-                    FilesystemConversationStateStore(config, ChatPlatform.SLACK),
-                    virtualPathsFactory(config, ChatPlatform.SLACK),
-                    SessionContextCompactor { _, _, _ -> error("No compaction expected") },
-                    ProjectContexts(),
-                ),
+                sessionManager,
                 TurnParticipation(config, DeterministicParticipationClassifier()) {
                     error("No classification expected")
                 },
@@ -80,7 +83,7 @@ class SlackAutomationDispatcherTest {
                         AgentStats("normal", AgentUsageStats()),
                     )
                 },
-                StubSkillsCatalog(),
+                skills,
                 turnFactory,
             )
         val dispatcher =
@@ -91,6 +94,8 @@ class SlackAutomationDispatcherTest {
                     fixture.automationRuns,
                     fixture.transactions,
                     turnFactory,
+                    sessionManager,
+                    skills,
                 )
             )
 

@@ -43,7 +43,6 @@ import com.github.uncomplexco.sidekick.testing.InMemorySessionsRepository
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.StubTurnFactory
-import com.github.uncomplexco.sidekick.testing.testAutomation
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -207,46 +206,6 @@ class TurnCoordinatorTest {
             assertEquals(2, replies.size)
             assertEquals("done", replies.last())
         }
-
-        @Test
-        fun `scheduled request with invalid project configuration leaves session unrecorded`() =
-            runBlocking {
-                val config = config()
-                val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-                val sessions = conversationManager(config, store)
-                val conversation = ConversationId("C123", "scheduled_32_first")
-                val paths =
-                    virtualPathsFactory(config, ChatPlatform.SLACK).forConversation(conversation)
-                Files.writeString(
-                    paths.projectRoot.resolve("AGENTS.md"),
-                    "---\ntags: engineering\n---\nInstructions",
-                )
-                val replies = mutableListOf<String>()
-                val executed = mutableListOf<RecordedTurn>()
-                val chat = chat(replies, mutableListOf())
-                val coordinator =
-                    TurnCoordinator(
-                        sessions,
-                        participation(config),
-                        AgentTurnExecutor { turn, _, _ ->
-                            executed += turn
-                            successfulResult()
-                        },
-                        StubSkillsCatalog(),
-                        chat.turnFactory,
-                    )
-
-                coordinator.runAutomation(
-                    conversation,
-                    testAutomation(),
-                    chat.output,
-                    claimedAtMs = 1,
-                )
-
-                assertContains(replies.single(), "Invalid project configuration in AGENTS.md")
-                assertFalse(store.exists(conversation))
-                assertEquals(emptyList(), executed)
-            }
     }
 
     @Nested
@@ -1455,74 +1414,6 @@ class TurnCoordinatorTest {
         )
 
     @Test
-    fun `scheduled turn runs directly in isolated session`() = runBlocking {
-        // Arrange
-        val config = config()
-        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-        val manager = conversationManager(config, store)
-        val replies = mutableListOf<String>()
-        val seenConversationIds = mutableListOf<ConversationId>()
-        val outputEvents = mutableListOf<String>()
-        val chat =
-            chat(
-                replies,
-                mutableListOf(),
-                outputEvents = outputEvents,
-                onBegin = { outputEvents += "activity began" },
-            )
-        val executor =
-            TurnCoordinator(
-                sessions = manager,
-                participation = participation(config),
-                agent =
-                    AgentTurnExecutor { turn, _, _ ->
-                        seenConversationIds += turn.context.conversation.conversationId
-                        assertEquals("Run the report", turn.input.single().text)
-                        assertTrue(turn.context.headless)
-                        TurnExecutionResult.Completed(
-                            AgentResponse("done"),
-                            AgentStats("normal", AgentUsageStats()),
-                        )
-                    },
-                skills = StubSkillsCatalog(),
-                turnFactory = chat.turnFactory,
-            )
-        val automation = testAutomation()
-        val first = ConversationId("C123", "scheduled_32_first")
-        val second = ConversationId("C123", "scheduled_32_second")
-
-        // Act
-        executor.runAutomation(
-            first,
-            automation,
-            chat.output,
-            claimedAtMs = 1_000,
-        )
-        executor.runAutomation(
-            second,
-            automation,
-            chat.output,
-            claimedAtMs = 2_000,
-        )
-
-        // Assert
-        assertEquals(listOf(first, second), seenConversationIds)
-        assertEquals(listOf("done", "done"), replies)
-        assertEquals(listOf("notification: done", "notification: done"), outputEvents)
-        assertEquals(2, store.load(first).messages.size)
-        assertEquals(2, store.load(second).messages.size)
-        assertEquals(
-            "automation-32",
-            store
-                .load(first)
-                .messages
-                .single { it.role == SessionMessageRole.USER }
-                .author
-                ?.username,
-        )
-    }
-
-    @Test
     fun `posts temporary failure reply and marks message skipped when agent fails`() = runBlocking {
         // Arrange
         val config = config()
@@ -1884,7 +1775,7 @@ class TurnCoordinatorTest {
         return TestChat(adapter, OutputChannel(output, output, adapter))
     }
 
-    private class TestChat(val adapter: ChatPlatformAdapter, val output: OutputChannel) {
+    private class TestChat(val adapter: ChatPlatformAdapter, output: OutputChannel) {
         val turnFactory = StubTurnFactory(output)
     }
 }

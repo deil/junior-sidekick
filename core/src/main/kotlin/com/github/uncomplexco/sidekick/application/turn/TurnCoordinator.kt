@@ -17,11 +17,9 @@ import com.github.uncomplexco.sidekick.application.context.ProjectConfigurationE
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.ExplicitSkillInvocation
-import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
-import com.github.uncomplexco.sidekick.application.core.Automation
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.utils.Loggers
 import com.github.uncomplexco.sidekick.ports.InboxItem
@@ -59,33 +57,6 @@ class TurnCoordinator(
                     output.lifecycle.end()
                 }
             if (stopped) recordStoppedAck(conversationId, output.delivery)
-        } catch (error: ProjectConfigurationException) {
-            log.warn("Turn rejected: {}", error.message, error)
-            output.delivery.deliverRuntimeFailure(error)
-        }
-    }
-
-    suspend fun runAutomation(
-        conversationId: ConversationId,
-        automation: Automation,
-        output: OutputChannel,
-        claimedAtMs: Long,
-    ) {
-        try {
-            val turnStartedAt = TimeSource.Monotonic.markNow()
-            val project = sessions.resolveProjectContext(conversationId)
-            val currentMessage = automationMessage(automation, claimedAtMs)
-            val turn =
-                sessions.recordIncomingMessages(
-                    conversationId = conversationId,
-                    seedHistory = false,
-                    historyLoader = { emptyList() },
-                    messages = listOf(currentMessage),
-                    files = emptyList(),
-                    project = project,
-                    headless = true,
-                )
-            executeAgentTurn(conversationId, turn, output, turnStartedAt)
         } catch (error: ProjectConfigurationException) {
             log.warn("Turn rejected: {}", error.message, error)
             output.delivery.deliverRuntimeFailure(error)
@@ -207,15 +178,7 @@ class TurnCoordinator(
             lifecycle.markProcessing(events[index])
         }
         try {
-            val outcome =
-                executeAgentTurn(
-                    turn.context.conversation.conversationId,
-                    turn,
-                    output,
-                    turnStartedAt,
-                    inbox,
-                    respondingInputs,
-                )
+            val outcome = executeAgentTurn(turn, output, turnStartedAt, inbox, respondingInputs)
             if (outcome == TurnOutcome.COMPLETED) {
                 respondingInputs.forEach { lifecycle.markCompleted(it) }
             } else {
@@ -231,14 +194,14 @@ class TurnCoordinator(
         }
     }
 
-    private suspend fun executeAgentTurn(
-        conversationId: ConversationId,
+    suspend fun executeAgentTurn(
         turn: RecordedTurn,
         output: OutputChannel,
         turnStartedAt: TimeMark,
         inbox: Inbox? = null,
         respondingInputs: MutableList<ChatMessageEvent> = mutableListOf(),
     ): TurnOutcome {
+        val conversationId = turn.context.conversation.conversationId
         var currentTurn = turn
         val sessionUid = conversationId.lockKey()
         val agentInbox =
@@ -375,24 +338,7 @@ class TurnCoordinator(
         return recorded to attachedFiles
     }
 
-    private fun automationMessage(automation: Automation, startedAtMs: Long): SessionMessage =
-        SessionMessage(
-            id = "automation_${automation.uid}_$startedAtMs",
-            role = SessionMessageRole.USER,
-            author =
-                MessageAuthor(
-                    username = "automation-${automation.uid}",
-                    fullName = automation.name,
-                ),
-            text = automation.instructions,
-            createdAtMs = startedAtMs,
-            explicitSkillInvocation =
-                detectUserSkillInvocation(automation.instructions, skills.catalog())?.let {
-                    ExplicitSkillInvocation(it.skill.name)
-                },
-        )
-
-    private enum class TurnOutcome {
+    enum class TurnOutcome {
         COMPLETED,
         FAILED,
         STOPPED,

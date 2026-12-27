@@ -70,7 +70,7 @@ Claims persist `last_run_at` and `updated_at` before dispatch. Project-local loc
 
 **Claimed occurrences are consumed even if dispatch or execution fails.** There are no automatic retries or durable execution queue; a process crash after claiming can lose that occurrence.
 
-Each firing creates a unique session (`automation_<uid>_<claim-timestamp>` within the project) and calls `TurnCoordinator.runAutomation`. It bypasses inbound-message admission and participation classification, reusing normal agent execution, tool registration, persistence, and failure handling.
+Each firing creates a unique session (`automation_<uid>_<claim-timestamp>` within the project). `RunAutomationUsecase` resolves project context, prepares the automation message including explicit skill invocation, records the headless turn, and calls `TurnCoordinator.executeAgentTurn(turn, output, turnStartedAt)` directly. This bypasses inbound-message admission and participation classification and uses the shared agent execution and completion path.
 
 Runs receive normal system instructions, configured model behavior, project context, and tools including skills, subagents, MCP, and bash when configured. They do not inherit earlier runs' messages, compactions, settings, attachments, or work files.
 

@@ -20,12 +20,11 @@ A chat message can start a new session or continue an existing one. Each resolve
 
 `Turn` is work:
 
-- Triggered by one or more admitted `ChatMessageEvent` values.
+- Triggered by an admitted chat batch or a scheduled automation.
 - Belongs to exactly one session.
-- Starts after `ReceiveChatMessageUsecase.execute()` admits and enqueues the message.
 - Has `TurnContext`: conversation id, turn id, `lastMessageId`, session files, prior session history, and compactions.
 - Carries the session intelligence level for this turn: `normal` by default, or `ultrathink` after the conversation has opted in.
-- Ends when Sidekick records one assistant reply for all batch messages or marks them skipped.
+- Completes when Sidekick records the reply or marks the inputs skipped.
 
 ## Processing stages
 
@@ -154,7 +153,7 @@ The first valid event fixes the interactive reply and progress target, and the s
 
 ### Session recording
 
-The coordinator resolves [project context](project-context.md) before message preparation,
+For chat turns, the coordinator resolves [project context](project-context.md) before message preparation,
 compaction, recording, and participation. Recording receives the resolved snapshot.
 
 Explicit skill invocation preprocessing runs on each live batch message before session recording and stores the result on `SessionMessage.explicitSkillInvocation`. Seeded history is not preprocessed for skill invocation. The five-file limit applies separately to each live message.
@@ -189,7 +188,7 @@ Based on `agent.participation.provider`, Sidekick picks up one of the following:
 
 ### Agent turn
 
-`TurnCoordinator` calls `AgentTurnExecutor.execute(turn, output, inbox)` once per responding chat turn or automation run. A skipped turn creates no agent. The production implementation, `KoogAgentTurnExecutor`, constructs a fresh `SidekickAgent` with the turn context, `AgentInbox`, and `OutputChannel`. The output holds the shared adapter, delivery, and lifecycle for this execution.
+Responding chat turns and [scheduled automation turns](tools/automations.md#scheduled-execution) share `TurnCoordinator.executeAgentTurn`. It calls `AgentTurnExecutor.execute(turn, output, inbox)` once. A skipped turn creates no agent. The production implementation, `KoogAgentTurnExecutor`, constructs a fresh `SidekickAgent` with the turn context, `AgentInbox`, and `OutputChannel`. The output holds the shared adapter, delivery, and lifecycle for this execution.
 
 `agent.run(turn.input)` starts execution with the batch that triggered the turn. `RecordedTurn.input` contains only inputs consumed by this turn and grows as `AgentInbox` supplies steering. Earlier messages live in `turn.context.conversation.history`.
 
@@ -245,7 +244,7 @@ When participation returns `Skip`, `SessionManager.markMessagesSkipped` records 
 
 A session is durable continuity. A turn is a single work unit.
 
-The turn boundary starts when the session Inbox dispatches an admitted batch. It ends after one of:
+A chat turn starts when the session Inbox dispatches an admitted batch. A turn ends after one of:
 
 - `SessionManager.recordAssistantReply`
 - `SessionManager.markMessagesSkipped`

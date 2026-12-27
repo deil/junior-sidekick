@@ -40,7 +40,7 @@ Scope: Slack and Discord ingress through `Inbox`, `TurnCoordinator`, and the `Si
 
 - **Guarantee:** `Session.projectId` is nullable for isolated non-chat execution, such as headless task sessions. Waking a projectless session does not dispatch its queued input. Scheduled automations are project-linked but use a fresh headless session for each run.
 - **Why:** Neither isolated work nor scheduled output should inherit a live chat's history or steering.
-- **How:** Inbox needs a Project to select a chat adapter. `RunAutomationUsecase` creates a new session and sets up [standalone delivery to the owning channel](tools/automations.md#scheduled-execution) before calling `TurnCoordinator.runAutomation`, without chat subscription, participation, or Inbox steering/Stop.
+- **How:** Inbox needs a Project to select a chat adapter. [Scheduled execution](tools/automations.md#scheduled-execution) uses standalone delivery to the owning channel, without chat subscription, participation, or Inbox steering/Stop.
 
 ## 17. The session's project determines its chat platform
 
