@@ -3,21 +3,17 @@ package com.github.uncomplexco.sidekick.adapters.spring
 import com.github.uncomplexco.sidekick.application.core.AutomationService
 import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
 import com.github.uncomplexco.sidekick.application.utils.Loggers
-import com.github.uncomplexco.sidekick.ports.AutomationDispatcher
+import com.github.uncomplexco.sidekick.usecases.RunAutomationUsecase
 import java.time.Instant
-import org.springframework.beans.factory.ObjectProvider
 import org.springframework.scheduling.annotation.Scheduled
-import org.springframework.stereotype.Component
 
-@Component
 class AutomationsScheduler(
     private val automations: AutomationService,
-    private val dispatcherProvider: ObjectProvider<AutomationDispatcher>,
+    private val runAutomation: RunAutomationUsecase,
     private val scope: SidekickCoroutineScope,
 ) {
     @Scheduled(cron = "0 * * * * *")
     fun tick() {
-        val dispatcher = dispatcherProvider.ifAvailable ?: return
         val claimed =
             try {
                 automations.claimDueRuns(Instant.now())
@@ -28,7 +24,7 @@ class AutomationsScheduler(
 
         claimed.forEach { run ->
             scope.launch {
-                runCatching { dispatcher.dispatch(run) }
+                runCatching { runAutomation.run(run) }
                     .onFailure { error ->
                         Loggers.AUTOMATIONS.error(
                             "Automation failed: project={} uid={} name={}",

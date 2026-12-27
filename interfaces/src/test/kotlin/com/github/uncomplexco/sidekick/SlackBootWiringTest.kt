@@ -1,9 +1,9 @@
 package com.github.uncomplexco.sidekick
 
 import com.github.uncomplexco.sidekick.adapters.slack.SlackActivityApi
-import com.github.uncomplexco.sidekick.adapters.slack.SlackAutomationDispatcher
 import com.github.uncomplexco.sidekick.adapters.slack.SlackBotIdentity
 import com.github.uncomplexco.sidekick.adapters.slack.SlackBotProfile
+import com.github.uncomplexco.sidekick.adapters.spring.AutomationsScheduler
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.slack.api.Slack
@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.SpringBootConfiguration
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
 
@@ -32,9 +33,14 @@ import org.springframework.context.annotation.Primary
 )
 class SlackBootWiringTest {
     @Autowired lateinit var profile: SlackBotProfile
-    @Autowired lateinit var automationDispatcher: SlackAutomationDispatcher
+    @Autowired lateinit var context: ApplicationContext
     @Autowired internal lateinit var slack: SlackActivityApi
     @Autowired lateinit var adapters: List<ChatPlatformAdapter>
+
+    @Test
+    fun `Slack credentials enable the automation scheduler`() {
+        assertEquals(1, context.getBeansOfType(AutomationsScheduler::class.java).size)
+    }
 
     @Test
     fun `Slack startup resolves bot identity after a transient user lookup failure`() {

@@ -32,11 +32,9 @@ class Inbox(
             Inbox,
         ) -> Unit,
 ) {
-    // Serialize storage operations and ownership changes; never hold the lock across a turn.
     private val mutex = Mutex()
     private val consumers = ConcurrentHashMap<String, Consumer>()
 
-    /** Returns false while the session's current turn is stopping. */
     suspend fun enqueue(sessionUid: String, type: String, payload: JsonElement): Boolean =
         mutex.withLock {
             if (stopRequested(sessionUid)) return@withLock false
@@ -53,7 +51,6 @@ class Inbox(
 
     fun stopRequested(sessionUid: String): Boolean = consumers[sessionUid]?.state == State.STOPPING
 
-    /** Takes new input for the active handler. Stop takes priority under the same lock. */
     suspend fun drain(sessionUid: String): List<InboxItem> = mutex.withLock {
         if (consumers[sessionUid]?.state != State.ACTIVE) return@withLock emptyList()
         drainPending(sessionUid)

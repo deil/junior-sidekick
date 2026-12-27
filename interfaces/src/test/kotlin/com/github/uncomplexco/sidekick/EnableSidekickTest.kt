@@ -1,6 +1,7 @@
 package com.github.uncomplexco.sidekick
 
 import com.github.uncomplexco.sidekick.adapters.http.webui.SidekickProfileController
+import com.github.uncomplexco.sidekick.adapters.spring.AutomationsScheduler
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatformAdapter
 import kotlin.test.assertTrue
@@ -24,9 +25,10 @@ class EnableSidekickTest {
     @Autowired lateinit var webContext: WebApplicationContext
 
     @Test
-    fun contextLoads() {
+    fun `Slack without credentials starts without a chat adapter or automation scheduler`() {
         kotlin.test.assertEquals(ChatPlatform.SLACK, selectedChatPlatform)
         assertTrue(webContext.getBeansOfType(ChatPlatformAdapter::class.java).isEmpty())
+        assertTrue(webContext.getBeansOfType(AutomationsScheduler::class.java).isEmpty())
     }
 
     @Test

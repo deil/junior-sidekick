@@ -22,9 +22,9 @@ import com.github.uncomplexco.sidekick.ports.AutomationRunsRepository
 import com.github.uncomplexco.sidekick.ports.SessionsRepository
 import com.github.uncomplexco.sidekick.ports.TransactionRunner
 import java.time.Instant
-import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.springframework.stereotype.Component
@@ -53,11 +53,10 @@ class RunAutomationUsecase(
                 transactions,
             )
 
-        coroutineContext.ensureActive()
+        currentCoroutineContext().ensureActive()
         var failure: Throwable? = null
         try {
             lifecycle.begin()
-            coroutineContext.ensureActive()
             val output =
                 turnFactory.automation(
                     run.project.adapter,

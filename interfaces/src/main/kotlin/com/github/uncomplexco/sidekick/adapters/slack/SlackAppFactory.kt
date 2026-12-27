@@ -1,5 +1,6 @@
 package com.github.uncomplexco.sidekick.adapters.slack
 
+import com.github.uncomplexco.sidekick.adapters.spring.AutomationsScheduler
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatConversationId
 import com.github.uncomplexco.sidekick.application.chat.Inbox
@@ -34,6 +35,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Import
 
 internal class SlackEventExecutor(
     internal val executorService: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -87,6 +89,7 @@ internal fun slackStopHandler(
 @ConditionalOnExpression(
     $$"'${adapters.slack.bot.token:}' != '' and '${adapters.slack.bot.signing-secret:}' != ''"
 )
+@Import(AutomationsScheduler::class)
 internal class SlackAppFactory {
     @Bean(destroyMethod = "close")
     fun slackEventExecutor(): SlackEventExecutor = SlackEventExecutor()
