@@ -67,23 +67,25 @@ class ReceiveChatMessageUsecaseTest {
             val turnStarted = CompletableDeferred<Unit>()
             val allowFinish = CompletableDeferred<Unit>()
             val seenBatches = mutableListOf<List<String>>()
+            val seenSteering = mutableListOf<String>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, steer ->
+                        AgentTurnExecutor { _, input, _, steer ->
                             turnStarted.complete(Unit)
                             allowFinish.await()
-                            seenBatches += checkNotNull(steer.drain()).input.map { it.id }
+                            seenSteering += steer.drain().map { it.id }
+                            seenBatches += input.map { it.id }
                             completed("Answer")
                         },
-                        AgentTurnExecutor { turn, _, _ ->
-                            seenBatches += turn.input.map { it.id }
+                        AgentTurnExecutor { _, input, _, _ ->
+                            seenBatches += input.map { it.id }
                             completed("Answer")
                         },
                     )
                     .iterator()
             val harness =
-                TurnHarness(dir) { turn, output, steer ->
-                    turns.next().execute(turn, output, steer)
+                TurnHarness(dir) { context, input, output, steer ->
+                    turns.next().execute(context, input, output, steer)
                 }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -177,7 +179,8 @@ class ReceiveChatMessageUsecaseTest {
                     setOf("C123:thread"),
                     harness.chatSessions.subscriptions.findSessionUids(source),
                 )
-                assertEquals(listOf(listOf("m1", "m2"), listOf("m5")), seenBatches)
+                assertEquals(listOf(listOf("m1"), listOf("m5")), seenBatches)
+                assertEquals(listOf("m2"), seenSteering)
                 assertEquals(
                     listOf("m1", "m2", "m5"),
                     harness.store
@@ -258,23 +261,25 @@ class ReceiveChatMessageUsecaseTest {
             val turnStarted = CompletableDeferred<Unit>()
             val allowDrain = CompletableDeferred<Unit>()
             val seenIds = mutableListOf<List<String>>()
+            val seenSteering = mutableListOf<String>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, steer ->
+                        AgentTurnExecutor { _, input, _, steer ->
                             turnStarted.complete(Unit)
                             allowDrain.await()
-                            seenIds += checkNotNull(steer.drain()).input.map { it.id }
+                            seenSteering += steer.drain().map { it.id }
+                            seenIds += input.map { it.id }
                             completed("Answer")
                         },
-                        AgentTurnExecutor { turn, _, _ ->
-                            seenIds += turn.input.map { it.id }
+                        AgentTurnExecutor { _, input, _, _ ->
+                            seenIds += input.map { it.id }
                             completed("Answer")
                         },
                     )
                     .iterator()
             val harness =
-                TurnHarness(dir) { turn, output, steer ->
-                    turns.next().execute(turn, output, steer)
+                TurnHarness(dir) { context, input, output, steer ->
+                    turns.next().execute(context, input, output, steer)
                 }
             val thread = ChatConversationId("C123", "thread")
             val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -327,7 +332,8 @@ class ReceiveChatMessageUsecaseTest {
                     setOf("C123:thread"),
                     harness.chatSessions.subscriptions.findSessionUids(source),
                 )
-                assertEquals(listOf(listOf("m1", "m2"), listOf("m3")), seenIds)
+                assertEquals(listOf(listOf("m1"), listOf("m3")), seenIds)
+                assertEquals(listOf("m2"), seenSteering)
                 assertEquals(listOf("Answer", "Answer"), chat.replies)
             }
         }
@@ -382,7 +388,7 @@ class ReceiveChatMessageUsecaseTest {
             val finishSecond = CompletableDeferred<Unit>()
             val turns =
                 listOf(
-                        AgentTurnExecutor { _, _, steering ->
+                        AgentTurnExecutor { _, _, _, steering ->
                             started.complete(Unit)
                             allowDrain.await()
                             steering.drain()
@@ -390,7 +396,7 @@ class ReceiveChatMessageUsecaseTest {
                             finishFirst.await()
                             completed("First answer")
                         },
-                        AgentTurnExecutor { _, _, _ ->
+                        AgentTurnExecutor { _, _, _, _ ->
                             secondStarted.complete(Unit)
                             finishSecond.await()
                             completed("Next answer")
@@ -405,8 +411,8 @@ class ReceiveChatMessageUsecaseTest {
                     channels = mapOf("D123" to ChatChannelDetails(ChannelVisibility.DIRECT_MESSAGE))
                 )
             val harness =
-                TurnHarness(dir, chat) { turn, output, steer ->
-                    turns.next().execute(turn, output, steer)
+                TurnHarness(dir, chat) { context, input, output, steer ->
+                    turns.next().execute(context, input, output, steer)
                 }
 
             suspend fun receive(
@@ -618,10 +624,9 @@ class ReceiveChatMessageUsecaseTest {
                     channelLookup = { error("Existing project was looked up") },
                 )
             val harness =
-                TurnHarness(dir, chat) { turn, _, _ ->
+                TurnHarness(dir, chat) { context, _, _, _ ->
                     seenChannels +=
-                        turn.context.conversation.conversationId to
-                            turn.context.chatSource?.channelId
+                        context.conversation.conversationId to context.chatSource?.channelId
                     completed("Answer")
                 }
             harness.projectsRepo.addIfAbsent(
@@ -775,18 +780,18 @@ class ReceiveChatMessageUsecaseTest {
         val finishStopped = CompletableDeferred<Unit>()
         val turns =
             listOf(
-                    AgentTurnExecutor { _, _, steer ->
+                    AgentTurnExecutor { _, _, _, steer ->
                         turnStarted.complete(Unit)
                         finishStopped.await()
                         check(steer.stopRequested())
                         TurnExecutionResult.Stopped(AgentStats("normal", AgentUsageStats()))
                     },
-                    AgentTurnExecutor { _, _, _ -> completed("After stop") },
+                    AgentTurnExecutor { _, _, _, _ -> completed("After stop") },
                 )
                 .iterator()
         val harness =
-            TurnHarness(dir) { turn, output, steer ->
-                turns.next().execute(turn, output, steer)
+            TurnHarness(dir) { context, input, output, steer ->
+                turns.next().execute(context, input, output, steer)
             }
         val thread = ChatConversationId("C123", "thread")
         val source = SubscriptionSource("slack:Thread", "C123:thread")
@@ -834,7 +839,7 @@ class ReceiveChatMessageUsecaseTest {
         val turnStarted = CompletableDeferred<Unit>()
         val finishStopped = CompletableDeferred<Unit>()
         val harness =
-            TurnHarness(dir) { _, _, steer ->
+            TurnHarness(dir) { _, _, _, steer ->
                 turnStarted.complete(Unit)
                 finishStopped.await()
                 check(steer.stopRequested())
@@ -934,7 +939,7 @@ class ReceiveChatMessageUsecaseTest {
     private class TurnHarness(
         dir: Path,
         val chat: StubChatAdapter = StubChatAdapter(),
-        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _ -> completed("Answer") },
+        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _, _ -> completed("Answer") },
     ) {
         private val config =
             AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {

@@ -14,7 +14,7 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
+import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.RecordingToolCatalog
@@ -50,38 +50,40 @@ class SidekickAgentIdentityTest {
         requester: MessageAuthor?,
     ) = runBlocking {
         // Arrange
-        val turn = recordInitial(secondAuthor)
+        val input = listOf(message("m1", "alice"), message("m2", secondAuthor))
+        val context = recordInitial(input)
         val unavailable = IllegalStateException("Tool catalog unavailable")
         val factory = RecordingToolCatalogFactory { throw unavailable }
-        val agent = agent(turn, factory)
+        val agent = agent(context, factory)
 
         // Act
-        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
+        val failure = assertFailsWith<IllegalStateException> { agent.run(input) }
 
         // Assert
         assertSame(unavailable, failure)
         val creation = factory.creations.single()
-        assertSame(turn.context.conversation, creation.conversation)
+        assertSame(context.conversation, creation.conversation)
         assertEquals(requester, creation.requester)
     }
 
     @Test
     fun `closes the catalog once and propagates a tool binding failure`() = runBlocking {
         // Arrange
-        val turn = recordInitial("alice")
+        val input = listOf(message("m1", "alice"), message("m2", "alice"))
+        val context = recordInitial(input)
         val bindingFailure = IllegalStateException("Tool binding failed")
         val catalog = RecordingToolCatalog { throw bindingFailure }
-        val agent = agent(turn, RecordingToolCatalogFactory { catalog })
+        val agent = agent(context, RecordingToolCatalogFactory { catalog })
 
         // Act
-        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
+        val failure = assertFailsWith<IllegalStateException> { agent.run(input) }
 
         // Assert
         assertSame(bindingFailure, failure)
         assertEquals(1, catalog.closeCount)
     }
 
-    private suspend fun recordInitial(secondAuthor: String): RecordedTurn {
+    private suspend fun recordInitial(input: List<SessionMessage>): TurnContext {
         val sessions =
             SessionManager(
                 store,
@@ -94,13 +96,13 @@ class SidekickAgentIdentityTest {
             conversationId,
             false,
             { emptyList() },
-            listOf(message("m1", "alice"), message("m2", secondAuthor)),
+            input,
             emptyList(),
             sessions.resolveProjectContext(conversationId),
         )
     }
 
-    private fun agent(turn: RecordedTurn, factory: ToolCatalogFactory) =
+    private fun agent(context: TurnContext, factory: ToolCatalogFactory) =
         SidekickAgent(
             config,
             testKoogConfig(),
@@ -110,8 +112,8 @@ class SidekickAgentIdentityTest {
             ConversationStateChatHistoryProvider(store),
             TurnCheckpointPersistence(store),
             WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
-            context = turn.context,
-            inbox = { null },
+            context = context,
+            inbox = { emptyList() },
             output = StubChatAdapter().output,
         )
 

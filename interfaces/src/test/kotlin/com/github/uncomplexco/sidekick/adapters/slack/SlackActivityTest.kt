@@ -281,7 +281,7 @@ class SlackActivityTest {
                         error("No classification expected")
                     },
                 ),
-                AgentTurnExecutor { _, _, inbox ->
+                AgentTurnExecutor { _, _, _, inbox ->
                     agentStarted.complete(Unit)
                     finishAgent.await()
                     completeTurn(inbox)

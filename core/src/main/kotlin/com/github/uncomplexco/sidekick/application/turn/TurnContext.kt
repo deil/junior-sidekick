@@ -28,12 +28,6 @@ data class TurnContext(
     val chatSource: ChatSourceScope? = null,
 )
 
-// TODO: this needs to be refactored away
-data class RecordedTurn(
-    val context: TurnContext,
-    val input: List<SessionMessage>,
-)
-
 fun resolveRequester(messages: List<SessionMessage>): MessageAuthor? =
     messages.map { it.author }.distinctBy { it?.username }.singleOrNull()
 

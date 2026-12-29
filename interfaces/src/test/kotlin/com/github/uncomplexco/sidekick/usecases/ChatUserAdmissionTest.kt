@@ -389,7 +389,7 @@ class ChatUserAdmissionTest {
         val config = config()
         val users = sqliteUsersRepository(config)
         val chat = StubChatAdapter()
-        val harness = turnHarness(config, users, chat) { _, _, _ -> completed("I can help") }
+        val harness = turnHarness(config, users, chat) { _, _, _, _ -> completed("I can help") }
 
         // Act
         val result = harness.usecase.execute(command(chat))
@@ -419,7 +419,7 @@ class ChatUserAdmissionTest {
                     )
                 )
             val harness =
-                turnHarness(config, users, chat) { _, _, steering ->
+                turnHarness(config, users, chat) { _, _, _, steering ->
                     agentStarted.complete(Unit)
                     allowDrain.await()
                     steering.drain()
@@ -473,7 +473,7 @@ class ChatUserAdmissionTest {
             val allowDrain = CompletableDeferred<Unit>()
             val chat = StubChatAdapter(mapOf("U123" to ChatUserDetails("Ada", "ada@example.com")))
             val harness =
-                turnHarness(config, users, chat) { _, _, steering ->
+                turnHarness(config, users, chat) { _, _, _, steering ->
                     agentStarted.complete(Unit)
                     allowDrain.await()
                     steering.drain()

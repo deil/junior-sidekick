@@ -59,16 +59,17 @@ Turn processing
   |
   +-- explicit skill invocation preprocessing
   |     |
-   |     | detect user-invocable skill request on each batch message
+  |     | detect user-invocable skill request on each batch message
   |     | materialize SessionMessage.explicitSkillInvocation before persistence
   |     v
   |
-   +-- SessionManager.recordIncomingMessages
+  +-- compact prior context if needed
+  |
+  +-- SessionManager.recordIncomingMessages
   |     |
   |     | load or create ConversationState
   |     | seed Slack history if allowed and local state is empty
-   |     | record all current batch messages
-  |     | compact context if needed
+  |     | record all current batch messages
   |     | save ConversationState
   |     v
   |   TurnContext
@@ -116,8 +117,6 @@ Turn processing
       turn complete
 ```
 
-This is not just a list of filters. It is staged conversion with stop points. Filters decide whether processing continues. Continuing stages translate data into the next stage's language.
-
 ## Stage responsibilities
 
 ### Slack adapter
@@ -158,9 +157,7 @@ compaction, recording, and participation. Recording receives the resolved snapsh
 
 Explicit skill invocation preprocessing runs on each live batch message before session recording and stores the result on `SessionMessage.explicitSkillInvocation`. Seeded history is not preprocessed for skill invocation. The five-file limit applies separately to each live message.
 
-`SessionManager.recordIncomingMessages` is the persistence boundary after preprocessing.
-
-The coordinator compacts prior context once. Recording locks the session, loads or creates `ConversationState`, optionally seeds Slack history, upserts every batch message and its files, and saves once. It returns a `RecordedTurn` containing the ordered messages and one `TurnContext`, with all current input IDs excluded from prior history.
+The coordinator compacts prior context once. `SessionManager.recordIncomingMessages` locks the session, loads or creates `ConversationState`, optionally seeds Slack history, upserts the batch and its files, and saves. It returns the `TurnContext`, with all initial input IDs excluded from prior history.
 
 Seeded messages are context. The batch is current turn input, in enqueue order. `lastMessageId` still identifies the latest input by message timestamp, and persisted session history remains chronological.
 
@@ -188,9 +185,9 @@ Based on `agent.participation.provider`, Sidekick picks up one of the following:
 
 ### Agent turn
 
-Responding chat turns and [scheduled automation turns](tools/automations.md#scheduled-execution) share `TurnCoordinator.executeAgentTurn`. It calls `AgentTurnExecutor.execute(turn, output, inbox)` once. A skipped turn creates no agent. The production implementation, `KoogAgentTurnExecutor`, constructs a fresh `SidekickAgent` with the turn context, `AgentInbox`, and `OutputChannel`. The output holds the shared adapter, delivery, and lifecycle for this execution.
+Responding chat turns and [scheduled automation turns](tools/automations.md#scheduled-execution) share `TurnCoordinator.executeAgentTurn`. It calls the executor once with the turn context and initial input. A skipped turn creates no agent. `KoogAgentTurnExecutor` constructs a fresh `SidekickAgent` with the turn context, `AgentInbox`, and `OutputChannel`. The output holds the shared adapter, delivery, and lifecycle for this execution.
 
-`agent.run(turn.input)` starts execution with the batch that triggered the turn. `RecordedTurn.input` contains only inputs consumed by this turn and grows as `AgentInbox` supplies steering. Earlier messages live in `turn.context.conversation.history`.
+The agent starts with the fixed initial batch in enqueue order. Earlier messages live in the conversation history snapshot.
 
 Each batch message becomes a separate Koog user message with its author, attachments, and skill invocation. All are appended before one model request. Shared context appears only in the first user message. A single-author batch includes requester metadata there; multi-author batches omit it and use a null MCP execution identity. One agent run processes the full batch.
 
@@ -198,13 +195,13 @@ Each batch message becomes a separate Koog user message with its author, attachm
 
 After a complete tool batch, the strategy takes pending input through `AgentInbox`, appends all tool results followed by new user messages, and requests the next model response. An empty drain leaves the session consumer in place. Initial model requests and final-text responses do not drain input; without a [Stop](#stop), messages arriving after the final drain remain for the next turn.
 
-`TurnCoordinator` checks `inbox.stopRequested(sessionUid)` at the agent's checkpoints and takes steering input through `inbox.drain(sessionUid)`. It decodes `chat:Message` items on both paths. A nonempty steering batch produces an updated `RecordedTurn`.
+`TurnCoordinator` reads the Inbox stop flag and drains pending chat messages through `AgentInbox`. It prepares files and skill invocations, persists the new input through `SessionManager.appendIncomingMessages` against the existing session, and adds processing reactions. Steering bypasses participation.
 
-For each steering message, the coordinator prepares files and skill invocation, records the message through `SessionManager.appendIncomingMessages` under the existing turn ID, and adds processing reactions. Steering bypasses participation classification, including deterministic checks; subscription-command semantics are not separately implemented for steering.
+The coordinator tracks consumed message IDs and the latest input by timestamp across the initial and steering batches. It returns only messages whose IDs the turn has not consumed. Before returning, it refreshes `lastMessageId` and the complete `sessionFiles` list on the original `TurnContext` shared by the agent and tools. The agent appends the messages returned by that drain.
 
-The requester identity and MCP connections remain those of the initial batch. New user prompts omit shared context and requester metadata. Tools keep the same `TurnContext` instance, with its live `lastMessageId` and `sessionFiles` refreshed before the next model request. Successful reply recording and agent-failure outcomes include every consumed input, and lifecycle reactions cover them all. Usage is still counted once per completed turn.
+Requester identity, MCP connections, project context, and prior history stay fixed. Steering prompts omit shared context and requester metadata. Completion, failure, and Stop use all consumed inputs for session outcomes and lifecycle reactions. Usage is counted once per completed turn.
 
-The OpenRouter client is wrapped with Koog `RetryingLLMClient` using `RetryConfig.PRODUCTION`, so transient provider failures such as 429s and temporary unavailability are retried before the turn sees an error. If execution still fails, `TurnCoordinator` posts one compact temporary-failure reply and marks all batch messages skipped with `AGENT_FAILURE`; it does not record an assistant reply in session history.
+The OpenRouter client is wrapped with Koog `RetryingLLMClient` using `RetryConfig.PRODUCTION`, so transient provider failures such as 429s and temporary unavailability are retried before the turn sees an error. If execution still fails, `TurnCoordinator` posts one compact temporary-failure reply and marks all consumed inputs skipped with `AGENT_FAILURE`; it does not record an assistant reply in session history.
 
 Session intelligence level is per conversation and defaults to `normal`. The `enableTokenmaxxin` system tool switches the current conversation between `normal` and `ultrathink`; the selected intelligence level applies when future turns initialize Koog.
 
@@ -236,9 +233,9 @@ Example: A tool batch is running when a reply queues. Sidekick handles Stop, the
 
 After participation returns `Respond`, lifecycle reactions add `eyes` to every batch message. Successful delivery and persistence replace them with completion reactions. Agent or delivery failure removes processing reactions without adding completion reactions. Ignored and skipped batches do not receive processing reactions.
 
-`SessionManager.recordAssistantReply` marks all batch inputs replied, stores one assistant message, counts execution usage once, saves the session, and completes the turn.
+`SessionManager.recordAssistantReply` marks all consumed inputs replied, stores one assistant message, counts execution usage once, saves the session, and completes the turn.
 
-When participation returns `Skip`, `SessionManager.markMessagesSkipped` records the reason on every input and completes the turn without calling Koog or delivering a response. Agent/model failures also mark every input skipped with `AGENT_FAILURE` and deliver one temporary-failure notification.
+When participation returns `Skip`, `SessionManager.markMessagesSkipped` records the reason on each initial input and completes the turn without calling Koog or delivering a response.
 
 ## Boundaries
 

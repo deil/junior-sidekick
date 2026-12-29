@@ -71,26 +71,17 @@ class SidekickAgent(
                 )
             val aiModelProfile = koogConfig.profile(ctx.aiModelProfile)
 
-            val seenMessages = input.map { it.id }.toMutableSet()
             val agent =
                 AIAgent(
                     strategy =
                         sidekickStrategy(stopRequested = inbox::stopRequested) {
-                            val updated = inbox.drain()
-                            if (updated == null) emptyList()
-                            else {
-                                ctx.lastMessageId = updated.context.lastMessageId
-                                ctx.sessionFiles = updated.context.sessionFiles
-                                updated.input
-                                    .filter { seenMessages.add(it.id) }
-                                    .map {
-                                        turnPromptBuilder.buildSessionTurnPrompt(
-                                            it,
-                                            ctx,
-                                            requester = null,
-                                            includeContext = false,
-                                        )
-                                    }
+                            inbox.drain().map {
+                                turnPromptBuilder.buildSessionTurnPrompt(
+                                    it,
+                                    ctx,
+                                    requester = null,
+                                    includeContext = false,
+                                )
                             }
                         },
                     promptExecutor = koogConfig.createOpenRouterExecutor(),

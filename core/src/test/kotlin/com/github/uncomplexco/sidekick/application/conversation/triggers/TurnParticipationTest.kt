@@ -4,7 +4,6 @@ import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
 import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
-import com.github.uncomplexco.sidekick.application.conversation.AiModelProfile
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
@@ -15,8 +14,6 @@ import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipati
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.ParticipationClassifierInput
 import com.github.uncomplexco.sidekick.application.turn.ParticipationClassifierMessage
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
-import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationDecision
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipationInput
@@ -35,6 +32,14 @@ import org.mockito.Mockito.`when`
 
 class TurnParticipationTest {
     @TempDir lateinit var dir: Path
+    private val conversationId = ConversationId("C123", "thread1")
+    private val priorReply =
+        SessionMessage(
+            id = "a1",
+            role = SessionMessageRole.ASSISTANT,
+            text = "The deployment is ready.",
+            createdAtMs = 1,
+        )
 
     @Nested
     inner class BatchParticipation {
@@ -52,22 +57,32 @@ class TurnParticipationTest {
                         incoming("m2", "what do you mean?", "bob"),
                         incoming("m3", "", "alice"),
                     )
-                val turn = recordedBatch(config, messages)
+                val conversation = conversation(config, listOf(priorReply))
                 val expectedInput =
                     ParticipationClassifierInput(
                         messages =
-                            messages.map { ParticipationClassifierMessage(it.text, it.sender) },
+                            listOf(
+                                ParticipationClassifierMessage(
+                                    "thanks",
+                                    MessageAuthor("alice", "alice"),
+                                ),
+                                ParticipationClassifierMessage(
+                                    "what do you mean?",
+                                    MessageAuthor("bob", "bob"),
+                                ),
+                                ParticipationClassifierMessage("", MessageAuthor("alice", "alice")),
+                            ),
                         botUser = MessageAuthor("sidekick", "Sidekick"),
-                        messageHistory = turn.context.conversation.history.messages,
+                        messageHistory = listOf(priorReply),
                         hasAssistantHistory = true,
-                        conversationId = turn.context.conversation.conversationId,
+                        conversationId = conversationId,
                     )
                 val expectedDecision =
                     TurnParticipationDecision.Respond(TurnParticipationReason.CLASSIFIER)
                 `when`(llm.classify(expectedInput)).thenReturn(expectedDecision)
 
                 // Act
-                val decision = participation.decide(TurnParticipationInput(messages, turn))
+                val decision = participation.decide(TurnParticipationInput(messages, conversation))
 
                 // Assert
                 verify(llm).classify(expectedInput)
@@ -87,12 +102,10 @@ class TurnParticipationTest {
                         incoming("m1", "help", type = IncomingMessageType.EXPLICIT_MENTION),
                         incoming("m2", "thanks"),
                     )
+                val conversation = conversation(config)
 
                 // Act
-                val decision =
-                    participation.decide(
-                        TurnParticipationInput(messages, recordedBatch(config, messages))
-                    )
+                val decision = participation.decide(TurnParticipationInput(messages, conversation))
 
                 // Assert
                 assertEquals(
@@ -103,7 +116,7 @@ class TurnParticipationTest {
             }
 
         @Test
-        fun `private batch responds using shared private conversation context`() = runBlocking {
+        fun `private batch responds without prior assistant history`() = runBlocking {
             // Arrange
             val config = config()
             val llm = mock(LlmParticipationClassifier::class.java)
@@ -114,12 +127,10 @@ class TurnParticipationTest {
                     incoming("m1", "thanks", type = IncomingMessageType.ASSISTANT_MESSAGE),
                     incoming("m2", "help with this", type = IncomingMessageType.ASSISTANT_MESSAGE),
                 )
+            val conversation = conversation(config)
 
             // Act
-            val decision =
-                participation.decide(
-                    TurnParticipationInput(messages, recordedBatch(config, messages))
-                )
+            val decision = participation.decide(TurnParticipationInput(messages, conversation))
 
             // Assert
             assertEquals(
@@ -142,33 +153,13 @@ class TurnParticipationTest {
         type: IncomingMessageType = IncomingMessageType.PASSIVE_MESSAGE,
     ) = IncomingMessage(id, 2, MessageAuthor(author, author), text, type)
 
-    private fun recordedBatch(config: AgentConfig, messages: List<IncomingMessage>): RecordedTurn =
-        recordedTurn(config, ConversationId("C123", "thread1"), messages.first()).let { turn ->
-            turn.copy(
-                context = turn.context.copy(lastMessageId = messages.last().id),
-                input =
-                    messages.map {
-                        SessionMessage(
-                            it.id,
-                            SessionMessageRole.USER,
-                            it.sender,
-                            it.text,
-                            createdAtMs = it.createdAtMs,
-                        )
-                    },
-            )
-        }
-
     @Nested
     inner class LlmDelegation {
         @Test
         fun `ambiguous message calls llm classifier with its author and shared context`() =
             runBlocking {
                 // Arrange
-                val config =
-                    AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
-                        it.botUsername = "sidekick"
-                    }
+                val config = config()
                 val llmClassifier = mock(LlmParticipationClassifier::class.java)
                 val participation =
                     TurnParticipation(config, DeterministicParticipationClassifier(), llmClassifier)
@@ -180,14 +171,13 @@ class TurnParticipationTest {
                         text = "what do you mean by that?",
                         type = IncomingMessageType.PASSIVE_MESSAGE,
                     )
-                val conversationId = ConversationId("C123", "thread1")
-                val turn = recordedTurn(config, conversationId, message)
+                val conversation = conversation(config, listOf(priorReply))
                 val classifierInput =
                     ParticipationClassifierInput(
                         messages =
                             listOf(ParticipationClassifierMessage(message.text, message.sender)),
                         botUser = MessageAuthor("sidekick", "Sidekick"),
-                        messageHistory = turn.context.conversation.history.messages,
+                        messageHistory = listOf(priorReply),
                         hasAssistantHistory = true,
                         conversationId = conversationId,
                     )
@@ -199,7 +189,8 @@ class TurnParticipationTest {
                 `when`(llmClassifier.classify(classifierInput)).thenReturn(expectedDecision)
 
                 // Act
-                val decision = participation.decide(TurnParticipationInput(listOf(message), turn))
+                val decision =
+                    participation.decide(TurnParticipationInput(listOf(message), conversation))
 
                 // Assert
                 verify(llmClassifier).classify(classifierInput)
@@ -207,49 +198,19 @@ class TurnParticipationTest {
             }
     }
 
-    private fun recordedTurn(
+    private fun conversation(
         config: AgentConfig,
-        conversationId: ConversationId,
-        message: IncomingMessage,
-    ) =
-        RecordedTurn(
-            context =
-                TurnContext(
-                    conversation =
-                        ConversationContext(
-                            conversationId = conversationId,
-                            virtualPaths =
-                                virtualPathsFactory(config, ChatPlatform.SLACK)
-                                    .forConversation(conversationId),
-                            history =
-                                ConversationHistory(
-                                    compactions = emptyList(),
-                                    messages =
-                                        listOf(
-                                            SessionMessage(
-                                                id = "a1",
-                                                role = SessionMessageRole.ASSISTANT,
-                                                text = "The deployment is ready.",
-                                                createdAtMs = 1,
-                                            )
-                                        ),
-                                    hasKoogMessages = true,
-                                ),
-                        ),
-                    turnId = "turn1",
-                    lastMessageId = message.id,
-                    sessionFiles = emptyList(),
-                    aiModelProfile = AiModelProfile.NORMAL,
-                ),
-            input =
-                listOf(
-                    SessionMessage(
-                        id = message.id,
-                        role = SessionMessageRole.USER,
-                        author = message.sender,
-                        text = message.text,
-                        createdAtMs = message.createdAtMs,
-                    )
+        history: List<SessionMessage> = emptyList(),
+    ): ConversationContext =
+        ConversationContext(
+            conversationId = conversationId,
+            virtualPaths =
+                virtualPathsFactory(config, ChatPlatform.SLACK).forConversation(conversationId),
+            history =
+                ConversationHistory(
+                    compactions = emptyList(),
+                    messages = history,
+                    hasKoogMessages = false,
                 ),
         )
 }

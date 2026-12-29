@@ -86,18 +86,18 @@ class RunAutomationUsecase(
         try {
             val turnStartedAt = TimeSource.Monotonic.markNow()
             val project = sessionManager.resolveProjectContext(conversationId)
-            val currentMessage = automationMessage(automation, conversationId.threadId, claimedAtMs)
-            val turn =
+            val input = listOf(automationMessage(automation, conversationId.threadId, claimedAtMs))
+            val context =
                 sessionManager.recordIncomingMessages(
                     conversationId = conversationId,
                     seedHistory = false,
                     historyLoader = { emptyList() },
-                    messages = listOf(currentMessage),
+                    messages = input,
                     files = emptyList(),
                     project = project,
                     headless = true,
                 )
-            turnCoordinator.executeAgentTurn(turn, output, turnStartedAt)
+            turnCoordinator.executeAgentTurn(context, input, output, turnStartedAt)
         } catch (error: ProjectConfigurationException) {
             Loggers.TURN_EXECUTOR.warn("Turn rejected: {}", error.message, error)
             output.delivery.deliverRuntimeFailure(error)

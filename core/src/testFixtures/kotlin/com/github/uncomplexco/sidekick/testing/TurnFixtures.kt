@@ -6,7 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 
 fun testKoogConfig() =
     KoogConfig(
@@ -36,11 +36,8 @@ private object EmptyToolCatalog : ToolCatalog {
     override suspend fun close() = Unit
 }
 
-class RecordingAgentInbox(private val onDrain: suspend () -> RecordedTurn? = { null }) :
-    AgentInbox {
+class RecordingAgentInbox : AgentInbox {
     private var stopped = false
-    var drainCount = 0
-        private set
 
     fun requestStop() {
         stopped = true
@@ -48,8 +45,5 @@ class RecordingAgentInbox(private val onDrain: suspend () -> RecordedTurn? = { n
 
     override fun stopRequested() = stopped
 
-    override suspend fun drain(): RecordedTurn? {
-        drainCount++
-        return onDrain()
-    }
+    override suspend fun drain(): List<SessionMessage> = emptyList()
 }

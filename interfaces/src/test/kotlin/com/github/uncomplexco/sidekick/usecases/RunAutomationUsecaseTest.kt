@@ -10,6 +10,7 @@ import com.github.uncomplexco.sidekick.application.context.SessionContextCompact
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
 import com.github.uncomplexco.sidekick.application.core.AutomationRun
 import com.github.uncomplexco.sidekick.application.core.CreateAutomation
@@ -18,8 +19,8 @@ import com.github.uncomplexco.sidekick.application.core.scheduledTrigger
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
+import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnFactory
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
@@ -62,12 +63,18 @@ class RunAutomationUsecaseTest {
             val second = fixture.service.claimDueRuns(SECOND_CLAIM).single()
             val store = FilesystemConversationStateStore(fixture.config, ChatPlatform.SLACK)
             val chat = StubChatAdapter()
-            val turns = mutableListOf<RecordedTurn>()
+            val contexts = mutableListOf<TurnContext>()
+            val inputs = mutableListOf<List<SessionMessage>>()
             val sessionsAtExecution = mutableListOf<List<Session>>()
             val runsAtExecution = mutableListOf<CommittedAutomationRun>()
             val usecase =
-                usecase(fixture, turnFactory = chat.turnFactory, store = store) { turn, _, _ ->
-                    turns += turn
+                usecase(
+                    fixture,
+                    turnFactory = chat.turnFactory,
+                    store = store,
+                ) { context, input, _, _ ->
+                    contexts += context
+                    inputs += input
                     sessionsAtExecution += fixture.committedSessions()
                     runsAtExecution += fixture.committedAutomationRuns().last()
                     completedTurn()
@@ -84,7 +91,7 @@ class RunAutomationUsecaseTest {
             val conversations =
                 listOf(FIRST_CONVERSATION, ConversationId("C123", "automation_1_1704070800000"))
             assertEquals(conversations.map { it.lockKey() }, sessions.map { it.uid })
-            assertEquals(conversations, turns.map { it.context.conversation.conversationId })
+            assertEquals(conversations, contexts.map { it.conversation.conversationId })
             assertEquals(listOf(sessions.take(1), sessions), sessionsAtExecution)
             assertEquals(
                 listOf(fixture.projectId, fixture.projectId),
@@ -101,12 +108,12 @@ class RunAutomationUsecaseTest {
             }
 
             val claims = listOf(FIRST_CLAIM, SECOND_CLAIM)
-            turns.forEachIndexed { index, turn ->
+            contexts.forEachIndexed { index, context ->
                 val conversation = conversations[index]
                 val messages = store.load(conversation).messages
                 val request = messages.single { it.role == SessionMessageRole.USER }
                 val reply = messages.single { it.role == SessionMessageRole.ASSISTANT }
-                val input = turn.input.single()
+                val input = inputs[index].single()
                 assertEquals(conversation.threadId, request.id)
                 assertEquals(claims[index].toEpochMilli(), request.createdAtMs)
                 assertEquals(MessageAuthor("automation-1", "Report"), request.author)
@@ -115,9 +122,9 @@ class RunAutomationUsecaseTest {
                 assertEquals(request.id, input.id)
                 assertEquals(true, request.replied)
                 assertEquals("done", reply.text)
-                assertTrue(turn.context.conversation.history.messages.isEmpty())
-                assertTrue(turn.context.headless)
-                assertNull(turn.context.chatSource)
+                assertTrue(context.conversation.history.messages.isEmpty())
+                assertTrue(context.headless)
+                assertNull(context.chatSource)
             }
             assertEquals(listOf("done", "done"), chat.replies)
             assertTrue(chat.openedEvents.isEmpty())
@@ -155,7 +162,9 @@ class RunAutomationUsecaseTest {
         val run = createAndClaim(fixture)
         val failure = IllegalStateException("Could not deliver reply")
         val usecase =
-            usecase(fixture, turnFactory = failingDelivery(failure)) { _, _, _ -> completedTurn() }
+            usecase(fixture, turnFactory = failingDelivery(failure)) { _, _, _, _ ->
+                completedTurn()
+            }
 
         val thrown = assertFailsWith<IllegalStateException> { usecase.run(run) }
 
@@ -194,7 +203,7 @@ class RunAutomationUsecaseTest {
         var thrown: CancellationException? = null
         var runWhenCancellationPropagates: CommittedAutomationRun? = null
         val usecase =
-            usecase(fixture) { _, _, _ ->
+            usecase(fixture) { _, _, _, _ ->
                 currentCoroutineContext().cancel(cancellation)
                 throw cancellation
             }
@@ -246,7 +255,7 @@ class RunAutomationUsecaseTest {
                 }
             }
         val usecase =
-            usecase(fixture, automationRuns, failingDelivery(turnFailure)) { _, _, _ ->
+            usecase(fixture, automationRuns, failingDelivery(turnFailure)) { _, _, _, _ ->
                 completedTurn()
             }
 
@@ -263,7 +272,7 @@ class RunAutomationUsecaseTest {
         val fixture = automationFixture(dir)
         val run = createAndClaim(fixture)
         val usecase =
-            usecase(fixture) { _, _, _ ->
+            usecase(fixture) { _, _, _, _ ->
                 fixture.service.delete(run.project.uid, run.automation.uid)
                 completedTurn()
             }
@@ -295,7 +304,7 @@ class RunAutomationUsecaseTest {
         turnFactory: TurnFactory = StubChatAdapter().turnFactory,
         store: FilesystemConversationStateStore =
             FilesystemConversationStateStore(fixture.config, ChatPlatform.SLACK),
-        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _ ->
+        agent: AgentTurnExecutor = AgentTurnExecutor { _, _, _, _ ->
             throw AssertionError("Unexpected turn")
         },
     ): RunAutomationUsecase {

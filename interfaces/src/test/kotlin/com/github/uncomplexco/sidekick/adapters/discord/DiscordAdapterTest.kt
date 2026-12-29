@@ -37,7 +37,6 @@ import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.TurnStats
 import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.LlmParticipationClassifier
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ResponseMetadata
 import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
 import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
@@ -574,8 +573,8 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _ ->
-                            assertEquals("hello", turn.input.single().text)
+                        AgentTurnExecutor { _, input, _, _ ->
+                            assertEquals("hello", input.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("hello from Sidekick"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -671,8 +670,8 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, _ ->
-                            assertEquals("hello <@999>", turn.input.single().text)
+                        AgentTurnExecutor { _, input, _, _ ->
+                            assertEquals("hello <@999>", input.single().text)
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild reply"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -750,15 +749,16 @@ class DiscordAdapterTest {
             val turn1Started = CompletableDeferred<Unit>()
             val allowDrain = CompletableDeferred<Unit>()
             val seenTurns = mutableListOf<List<String>>()
+            val seenSteering = mutableListOf<String>()
             val turns =
-                listOf<suspend (RecordedTurn, AgentInbox) -> RecordedTurn>(
-                        { _, steer ->
+                listOf<suspend (AgentInbox) -> Unit>(
+                        { steer ->
                             turn1Started.complete(Unit)
                             allowDrain.await()
-                            checkNotNull(steer.drain())
+                            seenSteering += steer.drain().map { it.id }
                         },
-                        { turn, _ -> turn },
-                        { turn, _ -> turn },
+                        {},
+                        {},
                     )
                     .iterator()
             val coordinator =
@@ -781,8 +781,9 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { turn, _, steer ->
-                            seenTurns += turns.next()(turn, steer).input.map { it.id }
+                        AgentTurnExecutor { _, input, _, steer ->
+                            turns.next()(steer)
+                            seenTurns += input.map { it.id }
                             TurnExecutionResult.Completed(
                                 AgentResponse("guild answer"),
                                 AgentStats("normal", AgentUsageStats()),
@@ -849,9 +850,10 @@ class DiscordAdapterTest {
                     chatSessions.subscriptions.findSessionUids(source),
                 )
                 assertEquals(
-                    listOf(listOf("m1", "m2"), listOf("m3"), listOf("m6")),
+                    listOf(listOf("m1"), listOf("m3"), listOf("m6")),
                     seenTurns,
                 )
+                assertEquals(listOf("m2"), seenSteering)
                 assertEquals(
                     listOf("m1", "m2", "m3", "m6"),
                     store
@@ -894,7 +896,7 @@ class DiscordAdapterTest {
                             },
                         ),
                     agent =
-                        AgentTurnExecutor { _, _, _ ->
+                        AgentTurnExecutor { _, _, _, _ ->
                             TurnExecutionResult.Completed(
                                 AgentResponse("dm answer"),
                                 AgentStats("normal", AgentUsageStats()),

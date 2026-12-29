@@ -46,12 +46,12 @@ class SessionManagerCompletionTest {
                 record("m1", "m2", "unrelated", "previously-skipped")
                 manager.markMessagesSkipped(
                     conversationId,
-                    listOf("previously-skipped"),
+                    setOf("previously-skipped"),
                     "ACKNOWLEDGMENT",
                 )
 
                 // Act
-                reply(listOf("m1", "m2"))
+                reply(setOf("m1", "m2"))
 
                 // Assert
                 val saved = reload()
@@ -76,7 +76,7 @@ class SessionManagerCompletionTest {
             store.save(conversationId, state)
 
             // Act
-            reply(listOf("m1", "m2", "m3"))
+            reply(setOf("m1", "m2", "m3"))
 
             // Assert
             val stats = reload().stats
@@ -91,7 +91,7 @@ class SessionManagerCompletionTest {
             record("m1")
 
             // Act
-            reply(listOf("m1"), text = " \n Done.   All good. \n ")
+            reply(setOf("m1"), text = " \n Done.   All good. \n ")
 
             // Assert
             val saved = reload()
@@ -115,7 +115,7 @@ class SessionManagerCompletionTest {
             val previousStats = reload().stats
 
             // Act
-            manager.markMessagesSkipped(conversationId, listOf("m1", "m2"), reason)
+            manager.markMessagesSkipped(conversationId, setOf("m1", "m2"), reason)
 
             // Assert
             val saved = reload()
@@ -133,11 +133,11 @@ class SessionManagerCompletionTest {
         fun `skipping a batch preserves prior replies and their usage`() = runBlocking {
             // Arrange
             record("previous", "m1", "m2")
-            reply(listOf("previous"))
+            reply(setOf("previous"))
             val previousStats = reload().stats
 
             // Act
-            manager.markMessagesSkipped(conversationId, listOf("m1", "m2"), "AGENT_FAILURE")
+            manager.markMessagesSkipped(conversationId, setOf("m1", "m2"), "AGENT_FAILURE")
 
             // Assert
             val saved = reload()
@@ -158,7 +158,7 @@ class SessionManagerCompletionTest {
             record("m1")
 
             // Act
-            manager.markMessagesSkipped(conversationId, listOf("m1"), "ACKNOWLEDGMENT")
+            manager.markMessagesSkipped(conversationId, setOf("m1"), "ACKNOWLEDGMENT")
 
             // Assert
             val current = reload().messages.single()
@@ -186,7 +186,7 @@ class SessionManagerCompletionTest {
             project = manager.resolveProjectContext(conversationId),
         )
 
-    private suspend fun reply(messageIds: List<String>, text: String = "Done.") =
+    private suspend fun reply(messageIds: Set<String>, text: String = "Done.") =
         manager.recordAssistantReply(
             conversationId = conversationId,
             text = text,

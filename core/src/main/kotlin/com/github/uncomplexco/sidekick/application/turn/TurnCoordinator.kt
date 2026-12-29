@@ -87,7 +87,7 @@ class TurnCoordinator(
             text = ResponseDelivery.STOP_ACK,
             replyId = published.messageId,
             createdAtMs = published.timestamp,
-            originalMessageIds = emptyList(),
+            originalMessageIds = emptySet(),
             inputTokensConsumed = 0,
             outputTokensConsumed = 0,
         )
@@ -104,7 +104,7 @@ class TurnCoordinator(
         val messages = events.map { it.message }
         val adapter = checkNotNull(output.adapter)
         val project = sessions.resolveProjectContext(conversationId)
-        val (currentMessages, attachedFiles) = prepareMessages(messages, output, conversationId)
+        val (input, attachedFiles) = prepareMessages(messages, output, conversationId)
 
         sessions.compactIfNeeded(conversationId) { hook ->
             when (hook) {
@@ -114,12 +114,12 @@ class TurnCoordinator(
             }
         }
 
-        val turn =
+        val context =
             sessions.recordIncomingMessages(
                 conversationId = conversationId,
                 seedHistory = shouldSeedHistory(first, messages),
                 historyLoader = { adapter.loadHistory(first, it) },
-                messages = currentMessages,
+                messages = input,
                 files = attachedFiles,
                 project = project,
                 chatSource = first.sourceScope(adapter.platform),
@@ -128,24 +128,25 @@ class TurnCoordinator(
             participation.decide(
                 TurnParticipationInput(
                     messages = messages,
-                    turn = turn,
+                    conversation = context.conversation,
                 )
             )
 
         return when (participationDecision) {
             is TurnParticipationDecision.Respond ->
-                respondToIncoming(events, turn, output, turnStartedAt, inbox)
+                respondToIncoming(events, context, input, output, turnStartedAt, inbox)
 
             is TurnParticipationDecision.Skip -> {
+                val messageIds = input.mapTo(mutableSetOf()) { it.id }
                 log.debug(
                     "Skipping reply for message ids={}: {} {}",
-                    messages.map { it.id },
+                    messageIds,
                     participationDecision.reason,
                     participationDecision.detail,
                 )
                 sessions.markMessagesSkipped(
                     conversationId = conversationId,
-                    messageIds = messages.map { it.id },
+                    messageIds = messageIds,
                     reason = participationDecision.reason.toString(),
                 )
                 false
@@ -165,7 +166,8 @@ class TurnCoordinator(
 
     private suspend fun respondToIncoming(
         events: List<ChatMessageEvent>,
-        turn: RecordedTurn,
+        context: TurnContext,
+        input: List<SessionMessage>,
         output: OutputChannel,
         turnStartedAt: TimeMark,
         inbox: Inbox?,
@@ -178,7 +180,8 @@ class TurnCoordinator(
             lifecycle.markProcessing(events[index])
         }
         try {
-            val outcome = executeAgentTurn(turn, output, turnStartedAt, inbox, respondingInputs)
+            val outcome =
+                executeAgentTurn(context, input, output, turnStartedAt, inbox, respondingInputs)
             if (outcome == TurnOutcome.COMPLETED) {
                 respondingInputs.forEach { lifecycle.markCompleted(it) }
             } else {
@@ -195,54 +198,65 @@ class TurnCoordinator(
     }
 
     suspend fun executeAgentTurn(
-        turn: RecordedTurn,
+        context: TurnContext,
+        input: List<SessionMessage>,
         output: OutputChannel,
         turnStartedAt: TimeMark,
         inbox: Inbox? = null,
         respondingInputs: MutableList<ChatMessageEvent> = mutableListOf(),
     ): TurnOutcome {
-        val conversationId = turn.context.conversation.conversationId
-        var currentTurn = turn
+        val conversationId = context.conversation.conversationId
         val sessionUid = conversationId.lockKey()
+        val consumedMessageIds = input.mapTo(mutableSetOf()) { it.id }
+        var latestMessageTimestamp = input.maxOf { it.createdAtMs }
         val agentInbox =
             object : AgentInbox {
                 override fun stopRequested(): Boolean = inbox?.stopRequested(sessionUid) == true
 
-                override suspend fun drain(): RecordedTurn? {
+                override suspend fun drain(): List<SessionMessage> {
                     val pending = inbox?.drain(sessionUid).orEmpty().mapNotNull(::decodeChatMessage)
-                    if (pending.isEmpty()) return null
+                    if (pending.isEmpty()) return emptyList()
 
                     val (recorded, files) =
                         prepareMessages(pending.map { it.message }, output, conversationId)
-                    currentTurn = sessions.appendIncomingMessages(currentTurn, recorded, files)
+                    context.sessionFiles =
+                        sessions.appendIncomingMessages(conversationId, recorded, files)
+                    val delta = recorded.filter { consumedMessageIds.add(it.id) }
+                    for (message in delta) {
+                        if (message.createdAtMs >= latestMessageTimestamp) {
+                            latestMessageTimestamp = message.createdAtMs
+                            context.lastMessageId = message.id
+                        }
+                    }
+
                     respondingInputs += pending
                     pending.forEach { output.lifecycle.markProcessing(it) }
                     log.info(
                         "{} steered turn={} messages={}",
                         sessionUid,
-                        turn.context.turnId,
+                        context.turnId,
                         pending.map { it.message.id },
                     )
-                    return currentTurn
+                    return delta
                 }
             }
 
         val agentResult =
             try {
-                agent.execute(turn, output, agentInbox)
+                agent.execute(context, input, output, agentInbox)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 log.warn(
                     "{} failed to generate reply for message id={}: {}",
-                    conversationId.lockKey(),
-                    currentTurn.context.lastMessageId,
+                    sessionUid,
+                    context.lastMessageId,
                     error.message,
                     error,
                 )
                 sessions.markMessagesSkipped(
                     conversationId = conversationId,
-                    messageIds = currentTurn.input.map { it.id },
+                    messageIds = consumedMessageIds,
                     reason = AGENT_FAILURE_REASON,
                 )
                 runCatching { output.delivery.deliverRuntimeFailure(error) }
@@ -251,10 +265,10 @@ class TurnCoordinator(
 
         return when (agentResult) {
             is TurnExecutionResult.Stopped -> {
-                log.info("{} turn={} stopped", conversationId.lockKey(), turn.context.turnId)
+                log.info("{} turn={} stopped", sessionUid, context.turnId)
                 sessions.markMessagesSkipped(
                     conversationId,
-                    currentTurn.input.map { it.id },
+                    consumedMessageIds,
                     USER_STOPPED_REASON,
                     inputTokensConsumed = agentResult.stats.usage.inputTokenCount,
                     outputTokensConsumed = agentResult.stats.usage.outputTokenCount,
@@ -264,7 +278,7 @@ class TurnCoordinator(
             is TurnExecutionResult.Completed -> {
                 deliverCompletedTurn(
                     conversationId,
-                    currentTurn,
+                    consumedMessageIds,
                     output.delivery,
                     turnStartedAt,
                     agentResult,
@@ -276,7 +290,7 @@ class TurnCoordinator(
 
     private suspend fun deliverCompletedTurn(
         conversationId: ConversationId,
-        turn: RecordedTurn,
+        consumedMessageIds: Set<String>,
         delivery: ResponseDelivery,
         turnStartedAt: TimeMark,
         agentResult: TurnExecutionResult.Completed,
@@ -305,7 +319,7 @@ class TurnCoordinator(
             text = agentReply.text,
             replyId = replyMessageId.messageId,
             createdAtMs = replyMessageId.timestamp,
-            originalMessageIds = turn.input.map { it.id },
+            originalMessageIds = consumedMessageIds,
             inputTokensConsumed = agentResult.stats.usage.inputTokenCount,
             outputTokensConsumed = agentResult.stats.usage.outputTokenCount,
         )

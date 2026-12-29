@@ -110,7 +110,7 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `a skipped root DM is recorded without starting processing or posting`() {
-        val agent = AgentTurnExecutor { _, _, _ -> error("No agent call expected") }
+        val agent = AgentTurnExecutor { _, _, _, _ -> error("No agent call expected") }
         val ts = "1700000021.000"
         SlackSubsystemHarness(dir, agent = agent).use { slack ->
             val ack = slack.publishMessage("D300", ts, "Thanks!", channelType = "im")
@@ -690,21 +690,24 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `thread reply steers the active root mention without starting another turn`() {
+        val root = "1700000025.000"
+        val reply = "1700000026.000"
         val started = CompletableDeferred<Unit>()
         val allowDrain = CompletableDeferred<Unit>()
         val steered = CompletableDeferred<List<String>>()
-        val agent = AgentTurnExecutor { _, _, steering ->
+        val agent = AgentTurnExecutor { context, input, _, steering ->
             check(started.complete(Unit)) { "Unexpected second turn" }
             allowDrain.await()
-            steered.complete(checkNotNull(steering.drain()).input.map { it.id })
+            val messages = steering.drain()
+            assertEquals(listOf(root), input.map { it.id })
+            assertEquals(reply, context.lastMessageId)
+            steered.complete(messages.map { it.id })
             TurnExecutionResult.Completed(
                 AgentResponse("Answer"),
                 AgentStats("normal", AgentUsageStats()),
             )
         }
         SlackSubsystemHarness(dir, agent = agent).use { slack ->
-            val root = "1700000025.000"
-            val reply = "1700000026.000"
             val mentionAck = slack.publishAppMention("C400", root, "<@USIDEKICK> start")
             await(started)
 
@@ -715,7 +718,7 @@ class SlackIngressRoutingTest {
 
             assertEquals(listOf(200, 200), listOf(mentionAck.statusCode, replyAck.statusCode))
             assertEquals(
-                listOf(root, reply),
+                listOf(reply),
                 runBlocking { withTimeout(5_000) { steered.await() } },
             )
             val batch = slack.dispatched.single()
@@ -872,7 +875,7 @@ class SlackIngressRoutingTest {
         val root = "1700000040.000"
         val started = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
-        val agent = AgentTurnExecutor { _, _, steering ->
+        val agent = AgentTurnExecutor { _, _, _, steering ->
             started.complete(Unit)
             finish.await()
             check(steering.stopRequested())
@@ -979,7 +982,7 @@ class SlackIngressRoutingTest {
 
     @Test
     fun `Todo uses the active Slack turn and publishes progress in the reply thread`() {
-        val agent = AgentTurnExecutor { _, output, _ ->
+        val agent = AgentTurnExecutor { _, _, output, _ ->
             TodoTool(output.lifecycle)
                 .execute(
                     TodoTool.Args(
@@ -1036,8 +1039,8 @@ class SlackIngressRoutingTest {
     private fun respondingSlack(
         history: CompletableDeferred<List<Pair<String, String>>>
     ): SlackSubsystemHarness {
-        val agent = AgentTurnExecutor { turn, _, _ ->
-            history.complete(turn.context.conversation.history.messages.map { it.id to it.text })
+        val agent = AgentTurnExecutor { context, _, _, _ ->
+            history.complete(context.conversation.history.messages.map { it.id to it.text })
             TurnExecutionResult.Completed(
                 AgentResponse("Answer"),
                 AgentStats("normal", AgentUsageStats()),

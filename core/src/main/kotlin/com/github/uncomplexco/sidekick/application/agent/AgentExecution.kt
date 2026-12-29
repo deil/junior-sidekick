@@ -1,7 +1,7 @@
 package com.github.uncomplexco.sidekick.application.agent
 
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.ReplyAttachment
 import java.nio.file.Files
 import kotlin.collections.forEach
@@ -16,7 +16,8 @@ sealed interface TurnExecutionResult {
 }
 
 fun interface AgentInbox {
-    suspend fun drain(): RecordedTurn?
+    /** Returns only new messages, after refreshing the shared turn context's live fields. */
+    suspend fun drain(): List<SessionMessage>
 
     fun stopRequested(): Boolean = false
 }

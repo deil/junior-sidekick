@@ -8,7 +8,6 @@ import ai.koog.prompt.message.ResponseMetaInfo
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
-import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.LlmProfile
 import com.github.uncomplexco.sidekick.application.agent.ReasoningEffort
@@ -18,18 +17,22 @@ import com.github.uncomplexco.sidekick.application.agent.skills.SkillCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessage
+import com.github.uncomplexco.sidekick.application.chat.IncomingMessageType
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import com.github.uncomplexco.sidekick.application.conversation.ExplicitSkillInvocation
 import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
+import com.github.uncomplexco.sidekick.application.runtime.SidekickCoroutineScope
+import com.github.uncomplexco.sidekick.application.turn.DeterministicParticipationClassifier
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
+import com.github.uncomplexco.sidekick.application.turn.TurnCoordinator
+import com.github.uncomplexco.sidekick.application.turn.TurnParticipation
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.ContextTools
@@ -38,12 +41,17 @@ import com.github.uncomplexco.sidekick.testing.RecordingToolCatalog
 import com.github.uncomplexco.sidekick.testing.RecordingToolCatalogFactory
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.chatEvent
+import com.github.uncomplexco.sidekick.testing.enqueue
+import com.github.uncomplexco.sidekick.testing.testInbox
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Named
 import org.junit.jupiter.api.io.TempDir
@@ -71,6 +79,11 @@ class SidekickAgentSteeringTest {
         )
     }
     private val conversation = ConversationId("C123", "thread")
+    private val skills by lazy {
+        StubSkillsCatalog(
+            SkillCatalog(listOf(Skill("review", "Review instructions", dir, true, true)))
+        )
+    }
 
     @ParameterizedTest(name = "{displayName}: {0}")
     @MethodSource("stopCases")
@@ -78,11 +91,12 @@ class SidekickAgentSteeringTest {
         case: StopCase
     ) = runBlocking {
         // Arrange
-        val turn = record(message("m1", "alice"), message("m2", "alice"))
-        val stop = StopRun(turn, case)
+        val input = listOf(message("m1", "alice"), message("m2", "alice"))
+        val context = record(input)
+        val stop = StopRun(context, case)
 
         // Act
-        val result = stop.agent.run(turn.input)
+        val result = stop.run(input)
 
         // Assert
         assertIs<TurnExecutionResult.Stopped>(result)
@@ -99,16 +113,19 @@ class SidekickAgentSteeringTest {
         case: StopCase
     ) = runBlocking {
         // Arrange
-        val first = record(message("m1", "alice"), message("m2", "alice"))
+        val initialInput = listOf(message("m1", "alice"), message("m2", "alice"))
+        val first = record(initialInput)
         val stop = StopRun(first, case)
-        val stopped = stop.agent.run(first.input)
-        val next = record(message("m3", "alice", text = "What is two plus two?"))
+        val stopped = stop.run(initialInput)
+        val input = listOf(message("m3", "alice", text = "What is two plus two?"))
+        val next = record(input)
         val executor = QueuedPromptExecutor(Message.Assistant("Finished.", ResponseMetaInfo.Empty))
         val factory = RecordingToolCatalogFactory { RecordingToolCatalog(ContextTools()::bind) }
-        val agent = createAgent(executor, factory, next) { null }
+        val agent = createExecutor(executor, factory, next)
+        val output = StubChatAdapter().output
 
         // Act
-        val result = agent.run(next.input)
+        val result = agent.execute(next, input, output) { emptyList() }
 
         // Assert
         assertIs<TurnExecutionResult.Stopped>(stopped)
@@ -118,7 +135,7 @@ class SidekickAgentSteeringTest {
         assertTrue(sent.last().textContent().contains("What is two plus two?"))
     }
 
-    private inner class StopRun(turn: RecordedTurn, case: StopCase) {
+    private inner class StopRun(private val context: TurnContext, case: StopCase) {
         private val inbox = RecordingAgentInbox()
         val tools = ContextTools { case.onToolInspected(inbox) }
         val catalog = RecordingToolCatalog(tools::bind)
@@ -127,7 +144,11 @@ class SidekickAgentSteeringTest {
                 toolCall("call-1", "call-2"),
                 beforeResponse = { case.onModelResponse(inbox) },
             )
-        val agent = createAgent(executor, RecordingToolCatalogFactory { catalog }, turn, inbox)
+        private val agent =
+            createExecutor(executor, RecordingToolCatalogFactory { catalog }, context)
+        private val output = StubChatAdapter().output
+
+        suspend fun run(input: List<SessionMessage>) = agent.execute(context, input, output, inbox)
     }
 
     private fun assertStoppedHistory(messages: List<Message>) {
@@ -157,7 +178,38 @@ class SidekickAgentSteeringTest {
         expectedRequesterPrompts: Int,
     ) = runBlocking {
         // Arrange
-        val turn = record(message("m1", "alice"), message("m2", secondAuthor))
+        val input = listOf(message("m1", "alice"), message("m2", secondAuthor))
+        val context = record(input)
+        val turn = SteeringRun(input, context)
+
+        // Act
+        turn.run()
+
+        // Assert
+        assertEquals(listOf("Finished."), turn.chat.replies)
+        assertEquals(
+            listOf(RecordingToolCatalogFactory.Creation(context.conversation, requester)),
+            turn.factory.creations,
+        )
+        assertEquals(1, turn.catalog.closeCount)
+        assertEquals(listOf("m2" to emptyList(), "m3" to listOf("f3")), turn.tools.targets)
+        assertEquals("m3", context.lastMessageId)
+        assertEquals(listOf("f3"), context.sessionFiles.map { it.id })
+        assertSteeringPrompts(turn.executor, expectedRequesterPrompts)
+        val state = store.load(conversation)
+        assertEquals(
+            listOf("m1" to true, "m2" to true, "m3" to true),
+            state.messages
+                .filter { it.role == SessionMessageRole.USER }
+                .map { it.id to it.replied },
+        )
+        assertTrue(state.koogMessages.any { it.textContent().contains("[charlie] request m3") })
+    }
+
+    private inner class SteeringRun(
+        private val input: List<SessionMessage>,
+        private val context: TurnContext,
+    ) {
         val tools = ContextTools()
         val catalog = RecordingToolCatalog(tools::bind)
         val factory = RecordingToolCatalogFactory { catalog }
@@ -167,49 +219,55 @@ class SidekickAgentSteeringTest {
                 toolCall("call-2"),
                 Message.Assistant("Finished.", ResponseMetaInfo.Empty),
             )
-        val updates = ArrayDeque<suspend () -> RecordedTurn?>()
-        updates.addLast {
-            sessions.appendIncomingMessages(
-                turn,
-                listOf(
-                    SessionMessage(
-                        id = "m3",
-                        role = SessionMessageRole.USER,
-                        author = MessageAuthor("charlie", "charlie"),
-                        text = "request m3",
-                        createdAtMs = 3,
-                        fileIds = listOf("f3"),
-                        explicitSkillInvocation = ExplicitSkillInvocation("review"),
-                    )
-                ),
-                listOf(file()),
+        val chat = StubChatAdapter()
+        private val coordinator =
+            TurnCoordinator(
+                sessions,
+                TurnParticipation(config, DeterministicParticipationClassifier()) {
+                    error("Steering must not classify participation")
+                },
+                createExecutor(executor, factory, context),
+                skills,
+                chat.turnFactory,
             )
+
+        suspend fun run() = coroutineScope {
+            val first = input.first()
+            val initial =
+                IncomingMessage(
+                    first.id,
+                    first.createdAtMs,
+                    checkNotNull(first.author),
+                    first.text,
+                    IncomingMessageType.EXPLICIT_MENTION,
+                )
+            val steering =
+                IncomingMessage(
+                    id = "m3",
+                    createdAtMs = 3,
+                    sender = MessageAuthor("charlie", "charlie"),
+                    text = "request m3; use review",
+                    type = IncomingMessageType.PASSIVE_MESSAGE,
+                    files = listOf(file()),
+                )
+            val inbox =
+                testInbox(SidekickCoroutineScope(this), coordinator, chat, conversation) {
+                    id,
+                    items,
+                    _,
+                    activeInbox ->
+                    check(items.single().chatEvent().message.id == initial.id)
+                    check(activeInbox.enqueue(id, steering))
+                    coordinator.executeAgentTurn(
+                        context,
+                        input,
+                        chat.output,
+                        TimeSource.Monotonic.markNow(),
+                        activeInbox,
+                    )
+                }
+            check(inbox.enqueue(conversation, initial))
         }
-        updates.addLast { null }
-        val inbox = RecordingAgentInbox { updates.removeFirst().invoke() }
-        val agent = createAgent(executor, factory, turn, inbox)
-
-        // Act
-        val result = agent.run(turn.input)
-
-        // Assert
-        assertIs<TurnExecutionResult.Completed>(result)
-        assertEquals("Finished.", result.response.text)
-        assertEquals(2, inbox.drainCount)
-        assertEquals(
-            listOf(RecordingToolCatalogFactory.Creation(turn.context.conversation, requester)),
-            factory.creations,
-        )
-        assertEquals(1, catalog.closeCount)
-        assertEquals(listOf("m2" to emptyList(), "m3" to listOf("f3")), tools.targets)
-        assertEquals("m3", turn.context.lastMessageId)
-        assertEquals(listOf("f3"), turn.context.sessionFiles.map { it.id })
-        assertSteeringPrompts(executor, expectedRequesterPrompts)
-        assertTrue(
-            store.load(conversation).koogMessages.any {
-                it.textContent().contains("[charlie] request m3")
-            }
-        )
     }
 
     private fun assertSteeringPrompts(
@@ -239,39 +297,30 @@ class SidekickAgentSteeringTest {
         )
     }
 
-    private suspend fun record(vararg messages: SessionMessage): RecordedTurn =
+    private suspend fun record(input: List<SessionMessage>): TurnContext =
         sessions.recordIncomingMessages(
             conversation,
             false,
             { emptyList() },
-            messages.toList(),
+            input,
             emptyList(),
             sessions.resolveProjectContext(conversation),
         )
 
-    private fun createAgent(
+    private fun createExecutor(
         executor: QueuedPromptExecutor,
         factory: ToolCatalogFactory,
-        turn: RecordedTurn,
-        inbox: AgentInbox,
+        context: TurnContext,
     ) =
-        SidekickAgent(
+        KoogAgentTurnExecutor(
             config,
-            modelConfig(turn.context, executor),
+            modelConfig(context, executor),
             SystemPromptBuilder(config, ChatPlatform.SLACK),
-            TurnPromptBuilder(
-                config,
-                StubSkillsCatalog(
-                    SkillCatalog(listOf(Skill("review", "Review instructions", dir, true, true)))
-                ),
-            ),
+            TurnPromptBuilder(config, skills),
             factory,
             ConversationStateChatHistoryProvider(store),
             TurnCheckpointPersistence(store),
             WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
-            context = turn.context,
-            inbox = inbox,
-            output = StubChatAdapter().output,
         )
 
     private fun modelConfig(ctx: TurnContext, executor: QueuedPromptExecutor): KoogConfig {

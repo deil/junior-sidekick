@@ -10,7 +10,8 @@ import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactor
 import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
+import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
+import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import org.springframework.stereotype.Component
@@ -27,7 +28,8 @@ class KoogAgentTurnExecutor(
     private val filesystems: WorkspaceFilesystemFactory,
 ) : AgentTurnExecutor {
     override suspend fun execute(
-        turn: RecordedTurn,
+        context: TurnContext,
+        input: List<SessionMessage>,
         output: OutputChannel,
         inbox: AgentInbox,
     ): TurnExecutionResult {
@@ -41,10 +43,10 @@ class KoogAgentTurnExecutor(
                 chatHistoryProvider,
                 checkpointPersistence,
                 filesystems,
-                context = turn.context,
+                context = context,
                 inbox = inbox,
                 output = output,
             )
-        return agent.run(turn.input)
+        return agent.run(input)
     }
 }

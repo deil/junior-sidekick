@@ -70,25 +70,12 @@ Claims persist `last_run_at` and `updated_at` before dispatch. Project-local loc
 
 **Claimed occurrences are consumed even if dispatch or execution fails.** There are no automatic retries or durable execution queue; a process crash after claiming can lose that occurrence.
 
-Each firing creates a unique session (`automation_<uid>_<claim-timestamp>` within the project). `RunAutomationUsecase` resolves project context, prepares the automation message including explicit skill invocation, records the headless turn, and calls `TurnCoordinator.executeAgentTurn(turn, output, turnStartedAt)` directly. This bypasses inbound-message admission and participation classification and uses the shared agent execution and completion path.
+Each firing starts a fresh headless session in the automation's project. The schedule triggers the turn directly, bypassing chat admission and participation checks. The turn follows the same execution and completion rules as a chat turn, including support for explicit skill invocations.
 
 Runs receive normal system instructions, configured model behavior, project context, and tools including skills, subagents, MCP, and bash when configured. They do not inherit earlier runs' messages, compactions, settings, attachments, or work files.
 
-Automated turns are headless: `Todo` updates stay in memory and the turn publishes no chat progress. `TurnFactory.automation` pairs the run lifecycle with standalone delivery using `run.project.adapter` and the channel in `run.project.externalRefId`. Final answers and normal turn failures post as root channel messages.
+Runs publish no progress updates. Final answers and normal turn failures post as root messages in the project's channel.
 
-`RunAutomationUsecase` creates the run lifecycle. It records the start before setting up output and calling the coordinator, and records the finish in cleanup even if setup or execution fails or is cancelled. Conversation history belongs to each run's isolated session.
+Run tracking starts before delivery setup and records a finish even if setup or execution fails or is cancelled.
 
-Automated runs follow normal turn limits and session behavior. There is no run-status API. Scheduled runs skip the channel metadata refresh used for incoming messages.
-
-## Runtime flow
-
-```text
-conversation -> AutomationTools -> AutomationService
-             -> AutomationsRepository
-
-minute tick -> AutomationService.claimDueRuns
-            -> persisted claim
-            -> RunAutomationUsecase -> fresh Session -> agent Turn -> root reply
-```
-
-`core` owns models, services, ports, and SQLite adapters. `tools` owns management tools and registration. `interfaces` owns the Spring scheduler, run use case, Slack dispatch gate, and native delivery.
+There is no run-status API. Scheduled runs skip the channel metadata refresh used for incoming messages.

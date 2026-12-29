@@ -66,7 +66,7 @@ sealed interface TurnParticipationDecision {
 
 data class TurnParticipationInput(
     val messages: List<IncomingMessage>,
-    val turn: RecordedTurn,
+    val conversation: ConversationContext,
 )
 
 @Component
@@ -76,13 +76,12 @@ class TurnParticipation(
     private val modelClassifier: ParticipationClassifier,
 ) {
     suspend fun decide(input: TurnParticipationInput): TurnParticipationDecision {
-        val turn = input.turn
         val botUser =
             MessageAuthor(
                 username = agentConfig.botUsername!!,
                 fullName = agentConfig.name,
             )
-        val history = turn.context.conversation.history.messages
+        val history = input.conversation.history.messages
         val classifierInput =
             ParticipationClassifierInput(
                 messages =
@@ -99,7 +98,7 @@ class TurnParticipation(
                 messageHistory = history,
                 isPrivateMessage =
                     input.messages.first().type == IncomingMessageType.ASSISTANT_MESSAGE,
-                conversationId = turn.context.conversation.conversationId,
+                conversationId = input.conversation.conversationId,
                 hasAssistantHistory = history.any { it.role == SessionMessageRole.ASSISTANT },
             )
 

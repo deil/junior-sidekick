@@ -9,7 +9,6 @@ import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.application.turn.ConversationHistory
-import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -48,7 +47,7 @@ class SessionManager(
         project: ProjectContext,
         headless: Boolean = false,
         chatSource: ChatSourceScope? = null,
-    ): RecordedTurn =
+    ): TurnContext =
         store.withSessionLock(conversationId) {
             val chronologicalMessages = messages.sortedBy { it.createdAtMs }
             val turnId = generateTurnId()
@@ -71,71 +70,42 @@ class SessionManager(
                         ),
                 )
 
-            RecordedTurn(
-                context =
-                    TurnContext(
-                        conversation = conversation,
-                        turnId = turnId,
-                        lastMessageId = chronologicalMessages.last().id,
-                        sessionFiles = state.files,
-                        aiModelProfile = state.aiModel,
-                        headless = headless,
-                        chatSource = chatSource,
-                    ),
-                input = messages,
+            TurnContext(
+                conversation = conversation,
+                turnId = turnId,
+                lastMessageId = chronologicalMessages.last().id,
+                sessionFiles = state.files,
+                aiModelProfile = state.aiModel,
+                headless = headless,
+                chatSource = chatSource,
             )
         }
 
     suspend fun appendIncomingMessages(
-        turn: RecordedTurn,
+        conversationId: ConversationId,
         messages: List<SessionMessage>,
         files: List<IncomingChatFile>,
-    ): RecordedTurn {
-        val conversationId = turn.context.conversation.conversationId
-        return store.withSessionLock(conversationId) {
+    ): List<SessionFileRef> =
+        store.withSessionLock(conversationId) {
             val state = store.load(conversationId)
-            val allMessages = turn.input.toMutableList()
             upsertFiles(state.files, files.map { it.toSessionFileRef() })
-            messages.forEach {
-                upsertMessage(state.messages, it)
-                upsertMessage(allMessages, it, chronological = false)
-            }
+            messages.forEach { upsertMessage(state.messages, it) }
             store.save(conversationId, state)
 
-            turn.copy(
-                input = allMessages,
-                context =
-                    turn.context.copy(
-                        lastMessageId = allMessages.asReversed().maxBy { it.createdAtMs }.id,
-                        sessionFiles = state.files,
-                        conversation =
-                            turn.context.conversation.copy(
-                                history =
-                                    turn.context.conversation.history.copy(
-                                        messages =
-                                            filterOutRecentMessages(
-                                                turn.context.conversation.history.messages,
-                                                allMessages,
-                                            )
-                                    )
-                            ),
-                    ),
-            )
+            state.files
         }
-    }
 
     suspend fun markMessagesSkipped(
         conversationId: ConversationId,
-        messageIds: List<String>,
+        messageIds: Set<String>,
         reason: String,
         inputTokensConsumed: Long = 0,
         outputTokensConsumed: Long = 0,
     ) =
         store.withSessionLock(conversationId) {
             val state = store.load(conversationId)
-            val ids = messageIds.toSet()
             state.messages
-                .filter { it.id in ids }
+                .filter { it.id in messageIds }
                 .forEach {
                     it.replied = false
                     it.skippedReason = reason
@@ -153,15 +123,14 @@ class SessionManager(
         text: String,
         replyId: String,
         createdAtMs: Long,
-        originalMessageIds: List<String>,
+        originalMessageIds: Set<String>,
         inputTokensConsumed: Long,
         outputTokensConsumed: Long,
     ) =
         store.withSessionLock(conversationId) {
             val state = store.load(conversationId)
 
-            val ids = originalMessageIds.toSet()
-            state.messages.filter { it.id in ids }.forEach { it.replied = true }
+            state.messages.filter { it.id in originalMessageIds }.forEach { it.replied = true }
 
             upsertMessage(
                 state.messages,
@@ -188,14 +157,13 @@ class SessionManager(
     private fun upsertMessage(
         messages: MutableList<SessionMessage>,
         message: SessionMessage,
-        chronological: Boolean = true,
     ) {
         val idx = messages.indexOfFirst { it.id == message.id }
         if (idx >= 0) {
             messages[idx] = message
         } else {
             messages += message
-            if (chronological) messages.sortBy { it.createdAtMs }
+            messages.sortBy { it.createdAtMs }
         }
     }
 

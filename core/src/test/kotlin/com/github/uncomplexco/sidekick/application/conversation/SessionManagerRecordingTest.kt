@@ -52,22 +52,8 @@ class SessionManagerRecordingTest {
 
         assertEquals(
             ProjectContext(setOf("engineering", "productA"), "Project instructions"),
-            turn.context.conversation.project,
+            turn.conversation.project,
         )
-    }
-
-    @Test
-    fun `steering keeps the project snapshot after source changes`() = runBlocking {
-        val paths = virtualPathsFactory(config, ChatPlatform.SLACK).forConversation(conversationId)
-        val file = paths.projectRoot.resolve("AGENTS.md")
-        Files.writeString(file, "Original instructions")
-        val initial = record(listOf(message("m1", 1)))
-        Files.writeString(file, "Updated instructions")
-
-        val updated = manager.appendIncomingMessages(initial, listOf(message("m2", 2)), emptyList())
-
-        assertSame(initial.context.conversation.project, updated.context.conversation.project)
-        assertEquals("Original instructions", updated.context.conversation.project.instructions)
     }
 
     @Test
@@ -82,9 +68,9 @@ class SessionManagerRecordingTest {
 
         assertEquals(
             ProjectContext(setOf("support"), "Updated instructions"),
-            updated.context.conversation.project,
+            updated.conversation.project,
         )
-        assertEquals("Original instructions", initial.context.conversation.project.instructions)
+        assertEquals("Original instructions", initial.conversation.project.instructions)
     }
 
     @Test
@@ -105,10 +91,10 @@ class SessionManagerRecordingTest {
                 project,
             )
 
-        assertSame(project, turn.context.conversation.project)
+        assertSame(project, turn.conversation.project)
         assertEquals(
             ProjectContext(setOf("engineering"), "Original instructions"),
-            turn.context.conversation.project,
+            turn.conversation.project,
         )
         assertEquals(listOf("m1"), reload().messages.map { it.id })
     }
@@ -116,37 +102,50 @@ class SessionManagerRecordingTest {
     @Nested
     inner class Steering {
         @Test
-        fun `appending input preserves turn identity history and profile while updating messages files and target`() =
+        fun `appending steering persists input chronologically and returns complete session file metadata`() =
             runBlocking {
                 // Arrange
                 record(listOf(message("old", 0)))
-                val initial = record(listOf(message("m1", 1)), files = listOf(file("f1")))
-                val second =
+                val initial =
+                    record(
+                        listOf(message("m1", 2, fileIds = listOf("f1"))),
+                        files = listOf(file("f1")),
+                    )
+                val steering =
                     message(
                         "m2",
-                        2,
+                        1,
                         author = MessageAuthor("bob", "Bob"),
                         fileIds = listOf("f2"),
+                        explicitMention = true,
                         invocation = ExplicitSkillInvocation("review"),
+                    )
+                val expectedFile =
+                    SessionFileRef(
+                        id = "f2",
+                        name = "f2.txt",
+                        displayName = "https://chat.example/f2",
+                        mimetype = "text/plain",
+                        filetype = "txt",
+                        urlPrivateDownload = "https://files.example/f2",
+                        localPath = "/data/session/attachments/f2.txt",
+                        summary = "contents of f2",
                     )
 
                 // Act
-                val updated =
-                    manager.appendIncomingMessages(initial, listOf(second), listOf(file("f2")))
+                val sessionFiles =
+                    manager.appendIncomingMessages(
+                        conversationId,
+                        listOf(steering),
+                        listOf(file("f2")),
+                    )
 
                 // Assert
-                assertEquals(initial.context.turnId, updated.context.turnId)
-                assertEquals(initial.context.aiModelProfile, updated.context.aiModelProfile)
-                assertEquals(listOf("m1", "m2"), updated.input.map { it.id })
-                assertEquals("m2", updated.context.lastMessageId)
-                assertEquals(
-                    listOf("old"),
-                    updated.context.conversation.history.messages.map { it.id },
-                )
-                assertEquals(listOf("f1", "f2"), updated.context.sessionFiles.map { it.id })
-                assertMessage(second, reload().messages.last())
-                assertEquals(listOf("old", "m1", "m2"), reload().messages.map { it.id })
-                assertEquals("m1", initial.context.lastMessageId)
+                val saved = reload()
+                assertEquals(listOf("old", "m2", "m1"), saved.messages.map { it.id })
+                assertMessage(steering, saved.messages[1])
+                assertEquals(initial.sessionFiles + expectedFile, sessionFiles)
+                assertEquals(sessionFiles, saved.files)
             }
     }
 
@@ -180,29 +179,26 @@ class SessionManagerRecordingTest {
                 assertEquals(listOf("m1", "m2"), saved.messages.map { it.id })
                 assertMessage(first, saved.messages[0])
                 assertMessage(second, saved.messages[1])
-                assertEquals(listOf("m1", "m2"), turn.input.map { it.id })
                 assertEquals(listOf("f1", "f2"), saved.files.map { it.id })
-                assertEquals(saved.files, turn.context.sessionFiles)
+                assertEquals(saved.files, turn.sessionFiles)
                 assertEquals(file("f1").localPath, saved.files[0].localPath)
                 assertEquals(file("f2").summary, saved.files[1].summary)
             }
 
         @Test
-        fun `returns turn input in enqueue order and persists chronological history`() =
-            runBlocking {
-                // Arrange
-                val first = message("m1", 1)
-                val second = message("m2", 2)
-                val third = message("m3", 3)
+        fun `records messages chronologically and targets the latest timestamp`() = runBlocking {
+            // Arrange
+            val first = message("m1", 1)
+            val second = message("m2", 2)
+            val third = message("m3", 3)
 
-                // Act
-                val turn = record(listOf(third, first, second))
+            // Act
+            val turn = record(listOf(third, first, second))
 
-                // Assert
-                assertEquals(listOf("m3", "m1", "m2"), turn.input.map { it.id })
-                assertEquals(listOf("m1", "m2", "m3"), reload().messages.map { it.id })
-                assertEquals("m3", turn.context.lastMessageId)
-            }
+            // Assert
+            assertEquals(listOf("m1", "m2", "m3"), reload().messages.map { it.id })
+            assertEquals("m3", turn.lastMessageId)
+        }
 
         @Test
         fun `recording the same batch again updates messages without duplicate messages or files`() =
@@ -230,10 +226,9 @@ class SessionManagerRecordingTest {
             val turn = record(listOf(current))
 
             // Assert
-            assertMessage(current, turn.input.single())
             assertMessage(current, reload().messages.single())
-            assertEquals("m1", turn.context.lastMessageId)
-            assertTrue(turn.context.conversation.history.messages.isEmpty())
+            assertEquals("m1", turn.lastMessageId)
+            assertTrue(turn.conversation.history.messages.isEmpty())
         }
     }
 
@@ -254,14 +249,14 @@ class SessionManagerRecordingTest {
                 // Assert
                 assertEquals(
                     listOf("old"),
-                    turn.context.conversation.history.messages.map { it.id },
+                    turn.conversation.history.messages.map { it.id },
                 )
                 assertEquals(listOf("old", "m1", "m2"), reload().messages.map { it.id })
                 assertEquals(
                     listOf("old-file", "new-file"),
-                    turn.context.sessionFiles.map { it.id },
+                    turn.sessionFiles.map { it.id },
                 )
-                assertEquals(conversationId, turn.context.conversation.conversationId)
+                assertEquals(conversationId, turn.conversation.conversationId)
             }
 
         @Test
@@ -275,7 +270,7 @@ class SessionManagerRecordingTest {
             val turn = record(listOf(message("m1", 1), message("m2", 2)))
 
             // Assert
-            assertEquals(AiModelProfile.ULTRATHINK, turn.context.aiModelProfile)
+            assertEquals(AiModelProfile.ULTRATHINK, turn.aiModelProfile)
             assertEquals(AiModelProfile.ULTRATHINK, reload().aiModel)
         }
     }
@@ -307,9 +302,8 @@ class SessionManagerRecordingTest {
                 assertMessage(second, saved.messages[2])
                 assertEquals(
                     listOf("old"),
-                    turn.context.conversation.history.messages.map { it.id },
+                    turn.conversation.history.messages.map { it.id },
                 )
-                assertEquals(listOf("m1", "m2"), turn.input.map { it.id })
             }
 
         @Test
@@ -330,7 +324,7 @@ class SessionManagerRecordingTest {
                 assertEquals(listOf("old", "m1", "m2"), reload().messages.map { it.id })
                 assertEquals(
                     listOf("old"),
-                    turn.context.conversation.history.messages.map { it.id },
+                    turn.conversation.history.messages.map { it.id },
                 )
             }
 
@@ -344,7 +338,7 @@ class SessionManagerRecordingTest {
 
             // Assert
             assertEquals(listOf("m1", "m2"), reload().messages.map { it.id })
-            assertTrue(turn.context.conversation.history.messages.isEmpty())
+            assertTrue(turn.conversation.history.messages.isEmpty())
         }
     }
 

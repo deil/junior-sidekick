@@ -301,7 +301,7 @@ class ChatSessionPersistenceTest {
         val ingress =
             fixture.ingress(
                 chat,
-                AgentTurnExecutor { _, _, _ -> fail("Ignored input reached the agent") },
+                AgentTurnExecutor { _, _, _, _ -> fail("Ignored input reached the agent") },
             )
         val command =
             incoming(
@@ -337,7 +337,7 @@ class ChatSessionPersistenceTest {
                 fixture.persistence.sessions.insert("channel:thread", project.id, Instant.EPOCH)
             val chat = StubChatAdapter(platform = platform)
             val ingress =
-                fixture.ingress(chat, AgentTurnExecutor { _, _, _ -> fail("Passive input ran") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Passive input ran") })
 
             val result = ingress.run(threadInput(platform, chat, "passive", "What happened next?"))
 
@@ -358,10 +358,10 @@ class ChatSessionPersistenceTest {
             val ingress =
                 fixture.ingress(
                     chat,
-                    AgentTurnExecutor { turn, _, _ ->
+                    AgentTurnExecutor { context, _, _, _ ->
                         assertEquals(
                             listOf("legacy"),
-                            turn.context.conversation.history.messages.map { it.id },
+                            context.conversation.history.messages.map { it.id },
                         )
                         answer("Answer")
                     },
@@ -441,8 +441,8 @@ class ChatSessionPersistenceTest {
             val resume =
                 fixture.ingress(
                     chat,
-                    AgentTurnExecutor { turn, _, _ ->
-                        val history = turn.context.conversation.history.messages
+                    AgentTurnExecutor { context, _, _, _ ->
+                        val history = context.conversation.history.messages
                         assertEquals(listOf("mention", "reply"), history.map { it.id })
                         answer("Resumed")
                     },
@@ -503,11 +503,11 @@ class ChatSessionPersistenceTest {
         val ingress =
             fixture.ingress(
                 chat,
-                AgentTurnExecutor { turn, _, _ ->
-                    priorTranscripts += turn.context.conversation.history.messages.map { it.text }
+                AgentTurnExecutor { context, _, _, _ ->
+                    priorTranscripts += context.conversation.history.messages.map { it.text }
                     priorKoogHistories +=
                         ConversationStateChatHistoryProvider(fixture.store)
-                            .load(turn.context.conversation.conversationId.lockKey())
+                            .load(context.conversation.conversationId.lockKey())
                     answer("Resumed")
                 },
             )
@@ -636,7 +636,7 @@ class ChatSessionPersistenceTest {
             val fixture = Fixture(dir, ChatPlatform.SLACK)
             val chat = StubChatAdapter(channels = emptyMap())
             val ingress =
-                fixture.ingress(chat, AgentTurnExecutor { _, _, _ -> fail("Discovery failed") })
+                fixture.ingress(chat, AgentTurnExecutor { _, _, _, _ -> fail("Discovery failed") })
 
             val result = ingress.run(firstMention(ChatPlatform.SLACK, chat))
 
@@ -842,7 +842,7 @@ class ChatSessionPersistenceTest {
         }
 
         fun replyingIngress(chat: StubChatAdapter) =
-            ingress(chat, AgentTurnExecutor { _, _, _ -> answer("Answer") })
+            ingress(chat, AgentTurnExecutor { _, _, _, _ -> answer("Answer") })
 
         fun userMessageIds(conversation: ConversationId) =
             store

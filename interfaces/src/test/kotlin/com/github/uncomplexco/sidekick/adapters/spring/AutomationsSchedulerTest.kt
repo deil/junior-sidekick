@@ -70,7 +70,7 @@ class AutomationsSchedulerTest {
                 TurnParticipation(config, DeterministicParticipationClassifier()) {
                     error("No classification expected")
                 },
-                { _, output, _ ->
+                { _, _, output, _ ->
                     runDuringExecution = fixture.committedAutomationRuns().single()
                     output.lifecycle.progress("Preparing report")
                     output.lifecycle.reportStatus("Checking sources")
