@@ -13,7 +13,6 @@ import ai.koog.serialization.typeToken
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths.Companion.WORK_ROOT
 import com.github.uncomplexco.sidekick.application.tools.files.WorkspaceFileTools
 import com.github.uncomplexco.sidekick.application.turn.ResponseDelivery
-import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import java.nio.file.Files
@@ -25,10 +24,12 @@ import org.springframework.stereotype.Component
 internal const val MAX_MCP_TOOL_OUTPUT_CHARACTERS = 50_000
 
 class McpStatusTools(
-    private val ctx: TurnContext,
+    private val connected: List<ConnectedMcpServer>,
     private val servers: List<McpServerConfig>,
 ) {
-    fun asTools(): List<ToolBase<*, *>> = servers.map { server -> McpStatusTool(ctx, server.id) }
+    fun asTools(): List<ToolBase<*, *>> = servers.map { server ->
+        McpStatusTool(server.id, connected.any { it.id == server.id })
+    }
 }
 
 @Component
@@ -89,8 +90,8 @@ class McpServerTool(
 }
 
 private class McpStatusTool(
-    private val ctx: TurnContext,
     private val serverId: String,
+    private val connected: Boolean,
 ) :
     Tool<JSONObject, JSONObject>(
         argsType = typeToken<JSONObject>(),
@@ -102,15 +103,13 @@ private class McpStatusTool(
                     "Check whether the requester is already connected to $serverId MCP server",
             ),
     ) {
-    override suspend fun execute(args: JSONObject): JSONObject {
-        val connected = ctx.conversation.mcpServers.any { it.id == serverId }
-        return JSONObject(
+    override suspend fun execute(args: JSONObject): JSONObject =
+        JSONObject(
             mapOf(
                 "server_id" to JSONPrimitive(serverId),
                 "connected" to JSONPrimitive(connected),
             )
         )
-    }
 }
 
 private class ConnectMcpTool(

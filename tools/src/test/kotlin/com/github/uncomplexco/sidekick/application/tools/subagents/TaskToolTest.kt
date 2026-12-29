@@ -403,7 +403,6 @@ private fun turnContext(tempDir: Path): TurnContext =
                 conversationId = ConversationId("C123", "1.23"),
                 virtualPaths = VirtualPaths(tempDir, tempDir, tempDir, tempDir, tempDir),
                 history = ConversationHistory(emptyList(), emptyList(), hasKoogMessages = false),
-                mcpServers = emptyList(),
             ),
         turnId = "turn-1",
         lastMessageId = "message-1",

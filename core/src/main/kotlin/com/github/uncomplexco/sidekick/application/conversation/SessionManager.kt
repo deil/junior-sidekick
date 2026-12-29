@@ -69,7 +69,6 @@ class SessionManager(
                             messages = filterOutRecentMessages(state.messages, messages),
                             hasKoogMessages = state.koogMessages.isNotEmpty(),
                         ),
-                    mcpServers = emptyList(),
                 )
 
             RecordedTurn(

@@ -1,8 +1,6 @@
 package com.github.uncomplexco.sidekick.application.tools.mcp
 
 import ai.koog.agents.mcp.DefaultMcpToolDescriptorParser
-import com.github.uncomplexco.sidekick.application.agent.koog.ConnectedMcpServer
-import com.github.uncomplexco.sidekick.application.agent.koog.McpServersRegistry
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolAccess
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.conversation.ConversationId
@@ -62,6 +60,21 @@ data class McpServerConfig(
 }
 
 data class McpAuthHeaderConfig(var value: String = "")
+
+interface McpServersRegistry {
+    suspend fun connect(
+        conversationId: ConversationId,
+        userId: String?,
+        workRoot: Path,
+    ): List<ConnectedMcpServer>
+}
+
+interface ConnectedMcpServer {
+    val id: String
+    val tools: List<ToolRegistration<Path>>
+
+    suspend fun close()
+}
 
 @Component
 class DefaultMcpServersRegistry(

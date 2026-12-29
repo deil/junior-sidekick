@@ -124,7 +124,7 @@ Extract interfaces and migrate local consumers before implementing more remote o
 | Shared repository preparation | `Skills` and `GlobalWorkspace` call `gitRepositoryCheckoutPath` and `syncGitRepository` adapters directly; `Subagents` also calls the checkout-path adapter helper | Ports for repository preparation and logical checkout references; retain local discovery copies and prepare VM checkouts separately |
 | MCP output storage | `McpServersRegistry.connect` takes `workRoot: Path`; `ConnectedMcpServer` exposes `ToolRegistration<Path>`; `McpServerTool` writes oversized output locally | A session-output storage interface or session-aware filesystem operation returning an agent-visible file reference |
 | Extension-tool file access | `SidekickToolContext.resolvePath` returns a local Java `Path`; DumpHere reads files from that path | A file-access/export contract that supports both backends without exposing local workspace paths |
-| Remaining adapter dependencies | `DefaultAgentToolCatalog` imports concrete `WorkspaceGitFactory` and `SandboxExecutorFactory`; application code imports the adapter-level conversation `folder` helper | Port-based factories and application-owned logical references; keep physical storage layout inside its implementation |
+| Remaining adapter dependencies | The tool catalog imports concrete `WorkspaceGitFactory` and `SandboxExecutorFactory`; application code imports the adapter-level conversation `folder` helper | Port-based factories and application-owned logical references; keep physical storage layout inside its implementation |
 
 ### Consumers still bypassing the extracted interfaces
 

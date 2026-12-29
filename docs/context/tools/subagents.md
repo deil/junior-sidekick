@@ -104,8 +104,10 @@ Sidekick session catalogs belong to the bootstrap user prompt.
 
 Subagents use the configured normal/default Koog model profile and the global max agent iteration setting. Each execution starts with its own message history; the `prompt` argument supplies the initial user message.
 
-Task receives the global catalog's fixed shared selection. Callers cannot narrow or
-override it. First-level subagents receive `Task`; their children do not. Maximum delegation: Sidekick → subagent → subagent.
+Each delegate receives fresh tools from the parent turn's catalog, limited to its fixed
+`SHARED` selection. Callers cannot narrow or override it. Delegates borrow the
+[parent turn's MCP connections](mcp.md#runtime). First-level subagents receive `Task`;
+their children do not. Maximum delegation: Sidekick → subagent → subagent.
 Shared tools include workspace files, configured sandbox/bash, git, web, skills,
 time utilities, stats, platform history/user/channel/file reads, and MCP/extension tools
 classified as shared. Workspace and sandbox operations are not restricted to reads.
@@ -117,7 +119,7 @@ Skill catalog reloading, user-facing status, attachments, canvases, reactions, i
 settings, and scheduling are orchestrator-only. Delegates return results
 to their caller without independently communicating with the requester.
 
-Each Task has its own execution context and tool instances, using the parent's virtual paths
+Each Task has its own execution context, using the parent's virtual paths
 and current attachment context.
 After validation, `Task` records a fresh session and task together before executing through
 `KoogAgent.run()`. The task UID is also the application run ID and the child execution
@@ -126,13 +128,9 @@ from the inherited conversation's lock key and the distinct agent ID. Sessions
 recorded before the key was stored have `legacy-session:<id>` UIDs with no runtime
 correlation. OpenRouter groups requests by the conversation lock key. Completed
 and failed runs both contribute reported usage to the parent; cancellation propagates.
-MCP connections remain owned by the parent turn; delegates bind fresh wrappers from those
-execution-local sources. Tools and live connections are never global singletons.
 
 ## Key Files
 
 - `tools/src/main/kotlin/com/github/uncomplexco/sidekick/application/tools/subagents/Subagents.kt` - built-in and extension subagent loading and frontmatter stripping.
 - `tools/src/main/kotlin/com/github/uncomplexco/sidekick/application/tools/subagents/TaskTool.kt` - Koog `Task` tool descriptor, validation, status updates, and runner call.
 - `tools/src/main/kotlin/com/github/uncomplexco/sidekick/application/tools/subagents/KoogSubagentRunner.kt` - subagent prompt selection and execution through the shared Koog runtime using catalog-bound tools.
-- `core/src/main/kotlin/com/github/uncomplexco/sidekick/application/agent/tools/AgentToolCatalog.kt` - registration, access policy, and execution binding contracts.
-- `tools/src/main/kotlin/com/github/uncomplexco/sidekick/application/tools/DefaultAgentToolCatalog.kt` - built-in and extension registrations, MCP source binding, and fixed orchestrator/delegate binding methods.

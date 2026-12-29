@@ -6,7 +6,7 @@ import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentTurnExecutor
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
@@ -21,8 +21,7 @@ class KoogAgentTurnExecutor(
     private val koogConfig: KoogConfig,
     private val systemPromptBuilder: SystemPromptBuilder,
     private val turnPromptBuilder: TurnPromptBuilder,
-    private val toolCatalog: AgentToolCatalog,
-    private val mcpServersRegistry: McpServersRegistry,
+    private val toolCatalogFactory: ToolCatalogFactory,
     private val chatHistoryProvider: ChatHistoryProvider,
     private val checkpointPersistence: TurnCheckpointPersistence,
     private val filesystems: WorkspaceFilesystemFactory,
@@ -38,8 +37,7 @@ class KoogAgentTurnExecutor(
                 koogConfig,
                 systemPromptBuilder,
                 turnPromptBuilder,
-                toolCatalog,
-                mcpServersRegistry,
+                toolCatalogFactory,
                 chatHistoryProvider,
                 checkpointPersistence,
                 filesystems,

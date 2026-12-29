@@ -74,7 +74,6 @@ class SlackTaskProgressTest {
                     virtualPaths = VirtualPaths(dir, dir, dir, dir, dir),
                     history =
                         ConversationHistory(emptyList(), emptyList(), hasKoogMessages = false),
-                    mcpServers = emptyList(),
                 ),
             turnId = "turn-1",
             lastMessageId = "message-1",

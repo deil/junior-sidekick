@@ -46,8 +46,7 @@ import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpoi
 import com.github.uncomplexco.sidekick.ports.ParticipationClassifier
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.testing.ChatIngressFixture
-import com.github.uncomplexco.sidekick.testing.EmptyAgentToolCatalog
-import com.github.uncomplexco.sidekick.testing.EmptyMcpServersRegistry
+import com.github.uncomplexco.sidekick.testing.EmptyToolCatalogFactory
 import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.TaskPersistenceFixture
@@ -866,8 +865,7 @@ class ChatSessionPersistenceTest {
                     koog,
                     SystemPromptBuilder(config, platform),
                     TurnPromptBuilder(config, skills),
-                    EmptyAgentToolCatalog,
-                    EmptyMcpServersRegistry,
+                    EmptyToolCatalogFactory,
                     history,
                     TurnCheckpointPersistence(store),
                     WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),

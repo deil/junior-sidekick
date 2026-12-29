@@ -3,11 +3,10 @@ package com.github.uncomplexco.sidekick.application.tools.subagents
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentRunResult
-import com.github.uncomplexco.sidekick.application.agent.koog.McpServersRegistry
 import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.onProjectCreated
 import com.github.uncomplexco.sidekick.application.agent.onWorkCreated
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatMessageEvent
@@ -35,10 +34,9 @@ import org.springframework.stereotype.Component
 @Component
 class HeadlessTaskRunner(
     private val config: AgentConfig,
-    private val tools: AgentToolCatalog,
+    private val tools: ToolCatalogFactory,
     private val subagents: SubagentRunner,
     private val filesystems: WorkspaceFilesystemFactory,
-    private val mcp: McpServersRegistry,
     private val sessions: SessionsRepository,
 ) : IsolatedSubagentRunner {
     private val log = LoggerFactory.getLogger(HeadlessTaskRunner::class.java)
@@ -57,27 +55,26 @@ class HeadlessTaskRunner(
         log.info("Initialized workspace for API task projectId={}", runId)
 
         val attachments = ReplyAttachmentCollector(runId, filesystem, paths.sessionRoot)
-        val servers = mcp.connect(conversationId, userId = null, workRoot = paths.workRoot)
+        val conversation =
+            ConversationContext(
+                conversationId,
+                paths,
+                ConversationHistory(emptyList(), emptyList(), hasKoogMessages = false),
+            )
+        val turn =
+            TurnContext(
+                conversation,
+                turnId = runId,
+                lastMessageId = runId,
+                sessionFiles = emptyList(),
+                aiModelProfile = AiModelProfile.NORMAL,
+                headless = true,
+            )
+        val catalog = tools.create(conversation, requester = null)
 
         try {
-            val conversation =
-                ConversationContext(
-                    conversationId,
-                    paths,
-                    ConversationHistory(emptyList(), emptyList(), hasKoogMessages = false),
-                    servers,
-                )
-            val turn =
-                TurnContext(
-                    conversation,
-                    turnId = runId,
-                    lastMessageId = runId,
-                    sessionFiles = emptyList(),
-                    aiModelProfile = AiModelProfile.NORMAL,
-                    headless = true,
-                )
             val registry =
-                tools.bindDelegate(
+                catalog.bindDelegate(
                     ToolExecutionContext(turn, HeadlessOutput.channel, attachments) {}
                 )
             val koogRunId = RunId(conversationId, runId)
@@ -97,7 +94,7 @@ class HeadlessTaskRunner(
                 outputSchema,
             )
         } finally {
-            withContext(NonCancellable) { servers.forEach { it.close() } }
+            withContext(NonCancellable) { catalog.close() }
         }
     }
 

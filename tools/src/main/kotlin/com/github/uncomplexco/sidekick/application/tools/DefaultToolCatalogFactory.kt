@@ -5,14 +5,16 @@ import com.github.uncomplexco.sidekick.adapters.git.WorkspaceGitFactory
 import com.github.uncomplexco.sidekick.adapters.spring.SandboxExecutorFactory
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillsCatalog
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolAccess
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.agent.workspace.parseVirtualPath
 import com.github.uncomplexco.sidekick.application.chat.DiscordBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.chat.SlackBackedChatPlatformAdapter
 import com.github.uncomplexco.sidekick.application.conversation.ConversationStateStore
+import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.core.AutomationService
 import com.github.uncomplexco.sidekick.application.core.TaskRecorder
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
@@ -24,7 +26,9 @@ import com.github.uncomplexco.sidekick.application.tools.discord.discordTools
 import com.github.uncomplexco.sidekick.application.tools.files.ReplyAttachmentTools
 import com.github.uncomplexco.sidekick.application.tools.files.WorkspaceFileTools
 import com.github.uncomplexco.sidekick.application.tools.git.GitTools
+import com.github.uncomplexco.sidekick.application.tools.mcp.ConnectedMcpServer
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpAuthTools
+import com.github.uncomplexco.sidekick.application.tools.mcp.McpServersRegistry
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpStatusTools
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpToolsConfig
 import com.github.uncomplexco.sidekick.application.tools.skills.SkillTools
@@ -43,6 +47,7 @@ import com.github.uncomplexco.sidekick.application.tools.system.ConversationInte
 import com.github.uncomplexco.sidekick.application.tools.system.SystemTools
 import com.github.uncomplexco.sidekick.application.tools.todos.TodoTool
 import com.github.uncomplexco.sidekick.application.tools.web.WebFetchTools
+import com.github.uncomplexco.sidekick.application.turn.ConversationContext
 import com.github.uncomplexco.sidekick.ports.ProjectsRepository
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
 import com.github.uncomplexco.sidekick.tools.SidekickToolContext
@@ -54,11 +59,11 @@ import org.springframework.stereotype.Component
 private const val MAX_DELEGATION_DEPTH = 2
 
 @Component
-class DefaultAgentToolCatalog(
+class DefaultToolCatalogFactory(
     sharedContext: SharedContext,
     agentConfig: AgentConfig,
     skills: SkillsCatalog,
-    mcpToolsConfig: McpToolsConfig,
+    private val mcpToolsConfig: McpToolsConfig,
     mcpAuthTools: McpAuthTools,
     bashToolConfig: BashToolConfig,
     workspaceGitFactory: WorkspaceGitFactory,
@@ -67,13 +72,14 @@ class DefaultAgentToolCatalog(
     conversationStateStore: ConversationStateStore,
     automations: AutomationService,
     weeklyStats: WeeklyStatsService,
-    subagentRunner: SubagentRunner,
-    subagents: SubagentCatalogProvider,
+    private val subagentRunner: SubagentRunner,
+    private val subagents: SubagentCatalogProvider,
     sidekickToolProviders: List<SidekickToolProvider>,
     projects: ProjectsRepository,
-    taskRecorder: TaskRecorder,
-) : AgentToolCatalog {
-    private val registrations: List<ToolRegistration<ToolExecutionContext>> =
+    private val taskRecorder: TaskRecorder,
+    private val mcpServersRegistry: McpServersRegistry,
+) : ToolCatalogFactory {
+    private val sharedRegistrations =
         listOf<ToolRegistration<ToolExecutionContext>>(
             ToolRegistration("system", ToolAccess.SHARED) { SystemTools().asTools() },
             ToolRegistration("stats", ToolAccess.SHARED) { StatsTools(weeklyStats).asTools() },
@@ -135,31 +141,10 @@ class DefaultAgentToolCatalog(
                             .asTools()
                 } else emptyList()
             },
-            ToolRegistration("mcp-status", ToolAccess.SHARED) {
-                McpStatusTools(it.turn, mcpToolsConfig.servers).asTools()
-            },
-            ToolRegistration("task", ToolAccess.SHARED) { execution ->
-                if (execution.delegationDepth >= MAX_DELEGATION_DEPTH)
-                    return@ToolRegistration emptyList()
+        )
 
-                listOf(
-                    TaskTool(
-                        subagentRunner,
-                        taskRecorder,
-                        execution.turn,
-                        execution.output.lifecycle,
-                        subagents.catalog().subagents,
-                        execution.onSubagentCompleted,
-                        bindTools = { child ->
-                            bindDelegate(execution.copy(turn = child))
-                        },
-                        subagentOutput =
-                            if (execution.delegationDepth == 0 && !execution.turn.headless)
-                                execution.output.lifecycle
-                            else null,
-                    )
-                )
-            },
+    private val orchestratorAndExtensionRegistrations =
+        listOf<ToolRegistration<ToolExecutionContext>>(
             ToolRegistration("slack-output", ToolAccess.ORCHESTRATOR_ONLY) {
                 if (it.output.adapter is SlackBackedChatPlatformAdapter) {
                     ReplyAttachmentTools(it.replyAttachments).asTools() +
@@ -193,7 +178,10 @@ class DefaultAgentToolCatalog(
         ) +
             sidekickToolProviders.flatMap { provider ->
                 provider.registrations().map { registration ->
-                    ToolRegistration(registration.id, registration.access) { execution ->
+                    ToolRegistration(
+                        registration.id,
+                        registration.access,
+                    ) { execution: ToolExecutionContext ->
                         registration.bind(
                             SidekickToolContext { path ->
                                 Path.of(
@@ -210,39 +198,94 @@ class DefaultAgentToolCatalog(
                 }
             }
 
-    override suspend fun bindOrchestrator(context: ToolExecutionContext): ToolRegistry =
-        bind(context, orchestrator = true)
+    override suspend fun create(
+        conversation: ConversationContext,
+        requester: MessageAuthor?,
+    ): ToolCatalog {
+        val servers =
+            mcpServersRegistry.connect(
+                conversation.conversationId,
+                requester?.username,
+                conversation.virtualPaths.workRoot,
+            )
 
-    override suspend fun bindDelegate(context: ToolExecutionContext): ToolRegistry =
-        bind(context.copy(delegationDepth = context.delegationDepth + 1), orchestrator = false)
+        return TurnToolCatalog(servers)
+    }
 
-    private fun bind(context: ToolExecutionContext, orchestrator: Boolean): ToolRegistry {
-        val mcpRegistrations =
-            context.turn.conversation.mcpServers.flatMap { server ->
-                server.tools.map { registration ->
-                    ToolRegistration<ToolExecutionContext>(registration.id, registration.access) {
-                        registration.bind(it.turn.conversation.virtualPaths.workRoot)
+    private inner class TurnToolCatalog(private val servers: List<ConnectedMcpServer>) :
+        ToolCatalog {
+        private val statusTools = McpStatusTools(servers, mcpToolsConfig.servers)
+
+        private val registrations =
+            sharedRegistrations +
+                listOf<ToolRegistration<ToolExecutionContext>>(
+                    ToolRegistration("mcp-status", ToolAccess.SHARED) {
+                        statusTools.asTools()
+                    },
+                    ToolRegistration("task", ToolAccess.SHARED) { execution ->
+                        if (execution.delegationDepth >= MAX_DELEGATION_DEPTH)
+                            return@ToolRegistration emptyList()
+
+                        listOf(
+                            TaskTool(
+                                subagentRunner,
+                                taskRecorder,
+                                execution.turn,
+                                execution.output.lifecycle,
+                                subagents.catalog().subagents,
+                                execution.onSubagentCompleted,
+                                bindTools = { child -> bindDelegate(execution.copy(turn = child)) },
+                                subagentOutput =
+                                    if (execution.delegationDepth == 0 && !execution.turn.headless)
+                                        execution.output.lifecycle
+                                    else null,
+                            )
+                        )
+                    },
+                ) +
+                orchestratorAndExtensionRegistrations +
+                servers.flatMap { server ->
+                    server.tools.map { registration ->
+                        ToolRegistration<ToolExecutionContext>(
+                            registration.id,
+                            registration.access,
+                        ) {
+                            registration.bind(it.turn.conversation.virtualPaths.workRoot)
+                        }
                     }
                 }
-            }
-        val tools =
-            (registrations + mcpRegistrations)
-                .filter { orchestrator || it.access == ToolAccess.SHARED }
-                .flatMap { it.bind(context) } +
-                TodoTool(
-                    if (orchestrator && !context.turn.headless) context.output.lifecycle else null
-                )
-        val registry = ToolRegistry { tools(tools) }
-        log.info(
-            "Bound {} tools for {} execution {}",
-            tools.size,
-            if (orchestrator) "orchestrator" else "delegate",
-            context.turn.turnId,
-        )
-        return registry
+
+        override suspend fun bindOrchestrator(context: ToolExecutionContext): ToolRegistry =
+            bind(context, orchestrator = true)
+
+        override suspend fun bindDelegate(context: ToolExecutionContext): ToolRegistry =
+            bind(context.copy(delegationDepth = context.delegationDepth + 1), orchestrator = false)
+
+        override suspend fun close() {
+            servers.forEach { it.close() }
+        }
+
+        private fun bind(context: ToolExecutionContext, orchestrator: Boolean): ToolRegistry {
+            val tools =
+                registrations
+                    .filter { orchestrator || it.access == ToolAccess.SHARED }
+                    .flatMap { it.bind(context) } +
+                    TodoTool(
+                        if (orchestrator && !context.turn.headless) context.output.lifecycle
+                        else null
+                    )
+            val registry = ToolRegistry { tools(tools) }
+            log.info(
+                "Bound {} tools for {} execution {}",
+                tools.size,
+                if (orchestrator) "orchestrator" else "delegate",
+                context.turn.turnId,
+            )
+            return registry
+        }
     }
 
     companion object {
-        private val log = LoggerFactory.getLogger(DefaultAgentToolCatalog::class.java)
+        private val log = LoggerFactory.getLogger(DefaultToolCatalogFactory::class.java)
     }
 }

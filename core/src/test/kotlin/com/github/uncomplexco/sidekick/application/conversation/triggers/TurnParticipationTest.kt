@@ -235,7 +235,6 @@ class TurnParticipationTest {
                                         ),
                                     hasKoogMessages = true,
                                 ),
-                            mcpServers = emptyList(),
                         ),
                     turnId = "turn1",
                     lastMessageId = message.id,

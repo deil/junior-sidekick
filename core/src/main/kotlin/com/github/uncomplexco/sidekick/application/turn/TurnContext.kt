@@ -1,6 +1,5 @@
 package com.github.uncomplexco.sidekick.application.turn
 
-import com.github.uncomplexco.sidekick.application.agent.koog.ConnectedMcpServer
 import com.github.uncomplexco.sidekick.application.agent.workspace.VirtualPaths
 import com.github.uncomplexco.sidekick.application.chat.ChatSourceScope
 import com.github.uncomplexco.sidekick.application.context.ProjectContext
@@ -15,7 +14,6 @@ data class ConversationContext(
     val conversationId: ConversationId,
     val virtualPaths: VirtualPaths,
     val history: ConversationHistory,
-    val mcpServers: List<ConnectedMcpServer>,
     val project: ProjectContext = ProjectContext(),
 )
 

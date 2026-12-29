@@ -361,7 +361,6 @@ class TurnPromptBuilderTest {
                             messages = historyMessages,
                             hasKoogMessages = hasKoogMessages,
                         ),
-                    mcpServers = emptyList(),
                 ),
             turnId = "turn",
             lastMessageId = "m1",

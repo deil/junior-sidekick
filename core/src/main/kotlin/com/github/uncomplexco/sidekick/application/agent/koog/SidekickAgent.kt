@@ -21,13 +21,11 @@ import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
-import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
 import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
 import com.github.uncomplexco.sidekick.application.context.TurnPromptBuilder
-import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.stats.AgentStats
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
@@ -36,33 +34,16 @@ import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.application.turn.resolveRequester
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
-import java.nio.file.Path
 import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger(SidekickAgent::class.java)
-
-interface McpServersRegistry {
-    suspend fun connect(
-        conversationId: ConversationId,
-        userId: String?,
-        workRoot: Path,
-    ): List<ConnectedMcpServer>
-}
-
-interface ConnectedMcpServer {
-    val id: String
-    val tools: List<ToolRegistration<Path>>
-
-    suspend fun close()
-}
 
 class SidekickAgent(
     private val config: AgentConfig,
     private val koogConfig: KoogConfig,
     private val systemPromptBuilder: SystemPromptBuilder,
     private val turnPromptBuilder: TurnPromptBuilder,
-    private val toolCatalog: AgentToolCatalog,
-    private val mcpServersRegistry: McpServersRegistry,
+    private val toolCatalogFactory: ToolCatalogFactory,
     private val chatHistoryProvider: ChatHistoryProvider,
     private val checkpointPersistence: TurnCheckpointPersistence,
     private val filesystems: WorkspaceFilesystemFactory,
@@ -75,13 +56,6 @@ class SidekickAgent(
         val requester = resolveRequester(input)
         var usage = AgentUsageStats()
 
-        val mcpServers =
-            mcpServersRegistry.connect(
-                ctx.conversation.conversationId,
-                requester?.username,
-                ctx.conversation.virtualPaths.workRoot,
-            )
-        val ctxWithMcp = ctx.copy(conversation = ctx.conversation.copy(mcpServers = mcpServers))
         val replyAttachments =
             ReplyAttachmentCollector(
                 ctx.conversation.conversationId.channelId,
@@ -89,12 +63,11 @@ class SidekickAgent(
                 ctx.conversation.virtualPaths.sessionRoot,
             )
 
+        val toolCatalog = toolCatalogFactory.create(ctx.conversation, requester)
         try {
             val toolRegistry =
                 toolCatalog.bindOrchestrator(
-                    ToolExecutionContext(ctxWithMcp, output, replyAttachments) {
-                        usage += it
-                    }
+                    ToolExecutionContext(ctx, output, replyAttachments) { usage += it }
                 )
             val aiModelProfile = koogConfig.profile(ctx.aiModelProfile)
 
@@ -106,14 +79,14 @@ class SidekickAgent(
                             val updated = inbox.drain()
                             if (updated == null) emptyList()
                             else {
-                                ctxWithMcp.lastMessageId = updated.context.lastMessageId
-                                ctxWithMcp.sessionFiles = updated.context.sessionFiles
+                                ctx.lastMessageId = updated.context.lastMessageId
+                                ctx.sessionFiles = updated.context.sessionFiles
                                 updated.input
                                     .filter { seenMessages.add(it.id) }
                                     .map {
                                         turnPromptBuilder.buildSessionTurnPrompt(
                                             it,
-                                            ctxWithMcp,
+                                            ctx,
                                             requester = null,
                                             includeContext = false,
                                         )
@@ -193,7 +166,7 @@ class SidekickAgent(
                     }
                 }
 
-            val prompts = turnPromptBuilder.buildSessionTurnPrompts(input, ctxWithMcp)
+            val prompts = turnPromptBuilder.buildSessionTurnPrompts(input, ctx)
             val outcome = agent.run(prompts, ctx.conversation.conversationId.lockKey())
             val stats = AgentStats(profileName = ctx.aiModelProfile.name.lowercase(), usage = usage)
             if (outcome == AgentOutcome.Stopped) {
@@ -211,7 +184,7 @@ class SidekickAgent(
             replyAttachments.clear()
             throw error
         } finally {
-            mcpServers.forEach { it.close() }
+            toolCatalog.close()
         }
     }
 }

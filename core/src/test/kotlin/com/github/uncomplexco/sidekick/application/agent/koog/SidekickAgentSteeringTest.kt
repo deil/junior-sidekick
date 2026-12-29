@@ -1,13 +1,10 @@
 package com.github.uncomplexco.sidekick.application.agent.koog
 
-import ai.koog.agents.core.tools.SimpleTool
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.executor.clients.openrouter.OpenRouterParams
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.prompt.message.ResponseMetaInfo
-import ai.koog.serialization.typeToken
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
@@ -18,11 +15,9 @@ import com.github.uncomplexco.sidekick.application.agent.ReasoningEffort
 import com.github.uncomplexco.sidekick.application.agent.TurnExecutionResult
 import com.github.uncomplexco.sidekick.application.agent.skills.Skill
 import com.github.uncomplexco.sidekick.application.agent.skills.SkillCatalog
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
-import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
 import com.github.uncomplexco.sidekick.application.chat.IncomingChatFile
-import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
@@ -37,6 +32,11 @@ import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.TurnContext
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
+import com.github.uncomplexco.sidekick.testing.ContextTools
+import com.github.uncomplexco.sidekick.testing.RecordingAgentInbox
+import com.github.uncomplexco.sidekick.testing.RecordingToolCatalog
+import com.github.uncomplexco.sidekick.testing.RecordingToolCatalogFactory
+import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
@@ -45,96 +45,89 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.Serializable
+import org.junit.jupiter.api.Named
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
+import org.junit.jupiter.params.provider.Arguments
+import org.junit.jupiter.params.provider.MethodSource
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.verify
-import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
 
 class SidekickAgentSteeringTest {
     @TempDir lateinit var dir: Path
 
-    @ParameterizedTest
-    @ValueSource(booleans = [false, true])
-    fun `agent returns stopped without another model request before tools or after running tools`(
-        duringTools: Boolean
+    private val config by lazy {
+        AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
+            it.botUsername = "bot"
+        }
+    }
+    private val store by lazy { FilesystemConversationStateStore(config, ChatPlatform.SLACK) }
+    private val sessions by lazy {
+        SessionManager(
+            store,
+            virtualPathsFactory(config, ChatPlatform.SLACK),
+            SessionContextCompactor { _, _, _ -> "summary" },
+            ProjectContexts(),
+        )
+    }
+    private val conversation = ConversationId("C123", "thread")
+
+    @ParameterizedTest(name = "{displayName}: {0}")
+    @MethodSource("stopCases")
+    fun `Stop interrupts the turn without another model request and closes the catalog once`(
+        case: StopCase
     ) = runBlocking {
         // Arrange
-        val config =
-            AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
-                it.botUsername = "bot"
-            }
-        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-        val sessions = sessionManager(config, store)
-        val conversation = ConversationId("C123", "thread")
-        val turn = recordInitial(sessions, conversation, false)
-        val registry = mock(McpServersRegistry::class.java)
-        `when`(
-                registry.connect(
-                    conversation,
-                    "alice",
-                    turn.context.conversation.virtualPaths.workRoot,
-                )
-            )
-            .thenReturn(emptyList())
-        var requested = false
-        val targets = mutableListOf<Pair<String, List<String>>>()
-        val tools = ContextTools(targets) { requested = true }
-        val executor =
-            QueuedPromptExecutor(
-                toolCall("call-1", "call-2"),
-                Message.Assistant("Finished.", ResponseMetaInfo.Empty),
-                beforeResponse = { if (!duringTools) requested = true },
-            )
-        val koog = modelConfig(turn.context, executor)
-        val steering =
-            object : AgentInbox {
-                override fun stopRequested() = requested
-
-                override suspend fun drain(): RecordedTurn? = null
-            }
-        val agent = agent(config, koog, store, tools, registry, turn, steering)
+        val turn = record(message("m1", "alice"), message("m2", "alice"))
+        val stop = StopRun(turn, case)
 
         // Act
-        val result = agent.run(turn.input)
+        val result = stop.agent.run(turn.input)
 
         // Assert
         assertIs<TurnExecutionResult.Stopped>(result)
-        assertEquals(
-            if (duringTools) List(2) { "m2" to emptyList<String>() } else emptyList(),
-            targets,
-        )
-        assertEquals(1, executor.prompts.size)
-        assertEquals(if (duringTools) 2 else 0, result.stats.usage.toolCallCount)
+        assertEquals(case.expectedTargets, stop.tools.targets)
+        assertEquals(1, stop.executor.prompts.size)
+        assertEquals(case.expectedToolCalls, result.stats.usage.toolCallCount)
+        assertEquals(1, stop.catalog.closeCount)
         assertStoppedHistory(store.load(conversation).koogMessages)
-        assertNextTurnSeesInterruption(sessions, executor, conversation) { next ->
-            agent(config, koog, store, tools, registry, next) { null }
-        }
     }
 
-    private suspend fun assertNextTurnSeesInterruption(
-        sessions: SessionManager,
-        executor: QueuedPromptExecutor,
-        conversation: ConversationId,
-        agentFor: (RecordedTurn) -> SidekickAgent,
-    ) {
-        val next =
-            sessions.recordIncomingMessages(
-                conversation,
-                false,
-                { emptyList() },
-                listOf(message("m3", "alice", text = "What is two plus two?")),
-                emptyList(),
-                sessions.resolveProjectContext(conversation),
-            )
-        val result = agentFor(next).run(next.input)
+    @ParameterizedTest(name = "{displayName}: {0}")
+    @MethodSource("stopCases")
+    fun `next turn after Stop receives the interrupted tool results and the fresh input`(
+        case: StopCase
+    ) = runBlocking {
+        // Arrange
+        val first = record(message("m1", "alice"), message("m2", "alice"))
+        val stop = StopRun(first, case)
+        val stopped = stop.agent.run(first.input)
+        val next = record(message("m3", "alice", text = "What is two plus two?"))
+        val executor = QueuedPromptExecutor(Message.Assistant("Finished.", ResponseMetaInfo.Empty))
+        val factory = RecordingToolCatalogFactory { RecordingToolCatalog(ContextTools()::bind) }
+        val agent = createAgent(executor, factory, next) { null }
+
+        // Act
+        val result = agent.run(next.input)
+
+        // Assert
+        assertIs<TurnExecutionResult.Stopped>(stopped)
         assertIs<TurnExecutionResult.Completed>(result)
-        val sent = executor.prompts[1].messages
+        val sent = executor.prompts.single().messages
         assertStoppedHistory(sent.dropLast(1))
         assertTrue(sent.last().textContent().contains("What is two plus two?"))
+    }
+
+    private inner class StopRun(turn: RecordedTurn, case: StopCase) {
+        private val inbox = RecordingAgentInbox()
+        val tools = ContextTools { case.onToolInspected(inbox) }
+        val catalog = RecordingToolCatalog(tools::bind)
+        val executor =
+            QueuedPromptExecutor(
+                toolCall("call-1", "call-2"),
+                beforeResponse = { case.onModelResponse(inbox) },
+            )
+        val agent = createAgent(executor, RecordingToolCatalogFactory { catalog }, turn, inbox)
     }
 
     private fun assertStoppedHistory(messages: List<Message>) {
@@ -156,61 +149,62 @@ class SidekickAgentSteeringTest {
         )
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = [false, true])
+    @ParameterizedTest(name = "{displayName}: {0}")
+    @MethodSource("steeringCases")
     fun `steering preserves original identity and updates live tool targets files and individual prompts`(
-        multipleAuthors: Boolean
+        secondAuthor: String,
+        requester: MessageAuthor?,
+        expectedRequesterPrompts: Int,
     ) = runBlocking {
         // Arrange
-        val config =
-            AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString()).also {
-                it.botUsername = "bot"
-            }
-        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-        val sessions = sessionManager(config, store)
-        val conversation = ConversationId("C123", "thread")
-        val turn = recordInitial(sessions, conversation, multipleAuthors)
-        val registry = mock(McpServersRegistry::class.java)
-        val requester = if (multipleAuthors) null else "alice"
-        `when`(
-                registry.connect(
-                    conversation,
-                    requester,
-                    turn.context.conversation.virtualPaths.workRoot,
-                )
-            )
-            .thenReturn(emptyList())
-        val targets = mutableListOf<Pair<String, List<String>>>()
-        val tools = ContextTools(targets)
+        val turn = record(message("m1", "alice"), message("m2", secondAuthor))
+        val tools = ContextTools()
+        val catalog = RecordingToolCatalog(tools::bind)
+        val factory = RecordingToolCatalogFactory { catalog }
         val executor =
             QueuedPromptExecutor(
                 toolCall("call-1"),
                 toolCall("call-2"),
                 Message.Assistant("Finished.", ResponseMetaInfo.Empty),
             )
-        val koog = modelConfig(turn.context, executor)
-        var drains = 0
-        val agent =
-            agent(config, koog, store, tools, registry, turn) {
-                if (drains++ == 0)
-                    sessions.appendIncomingMessages(
-                        turn,
-                        listOf(message("m3", "charlie", withAttachmentAndSkill = true)),
-                        listOf(file()),
+        val updates = ArrayDeque<suspend () -> RecordedTurn?>()
+        updates.addLast {
+            sessions.appendIncomingMessages(
+                turn,
+                listOf(
+                    SessionMessage(
+                        id = "m3",
+                        role = SessionMessageRole.USER,
+                        author = MessageAuthor("charlie", "charlie"),
+                        text = "request m3",
+                        createdAtMs = 3,
+                        fileIds = listOf("f3"),
+                        explicitSkillInvocation = ExplicitSkillInvocation("review"),
                     )
-                else null
-            }
+                ),
+                listOf(file()),
+            )
+        }
+        updates.addLast { null }
+        val inbox = RecordingAgentInbox { updates.removeFirst().invoke() }
+        val agent = createAgent(executor, factory, turn, inbox)
 
         // Act
-        agent.run(turn.input)
+        val result = agent.run(turn.input)
 
         // Assert
-        assertEquals(2, drains)
-        verify(registry)
-            .connect(conversation, requester, turn.context.conversation.virtualPaths.workRoot)
-        verifyNoMoreInteractions(registry)
-        assertEquals(listOf("m2" to emptyList(), "m3" to listOf("f3")), targets)
-        assertSteeringPrompts(executor, multipleAuthors)
+        assertIs<TurnExecutionResult.Completed>(result)
+        assertEquals("Finished.", result.response.text)
+        assertEquals(2, inbox.drainCount)
+        assertEquals(
+            listOf(RecordingToolCatalogFactory.Creation(turn.context.conversation, requester)),
+            factory.creations,
+        )
+        assertEquals(1, catalog.closeCount)
+        assertEquals(listOf("m2" to emptyList(), "m3" to listOf("f3")), tools.targets)
+        assertEquals("m3", turn.context.lastMessageId)
+        assertEquals(listOf("f3"), turn.context.sessionFiles.map { it.id })
+        assertSteeringPrompts(executor, expectedRequesterPrompts)
         assertTrue(
             store.load(conversation).koogMessages.any {
                 it.textContent().contains("[charlie] request m3")
@@ -218,7 +212,10 @@ class SidekickAgentSteeringTest {
         )
     }
 
-    private fun assertSteeringPrompts(executor: QueuedPromptExecutor, multipleAuthors: Boolean) {
+    private fun assertSteeringPrompts(
+        executor: QueuedPromptExecutor,
+        expectedRequesterPrompts: Int,
+    ) {
         val users =
             executor.prompts[1].messages.filterIsInstance<Message.User>().filter {
                 it.parts.none { part -> part is MessagePart.Tool.Result }
@@ -231,7 +228,7 @@ class SidekickAgentSteeringTest {
         assertFalse(steering.contains("<requester>"))
         assertFalse(steering.contains("<runtime_context>"))
         assertEquals(
-            if (multipleAuthors) 0 else 1,
+            expectedRequesterPrompts,
             users.count { it.textContent().contains("<requester>") },
         )
         assertEquals(
@@ -242,40 +239,25 @@ class SidekickAgentSteeringTest {
         )
     }
 
-    private fun sessionManager(config: AgentConfig, store: FilesystemConversationStateStore) =
-        SessionManager(
-            store,
-            virtualPathsFactory(config, ChatPlatform.SLACK),
-            SessionContextCompactor { _, _, _ -> "summary" },
-            ProjectContexts(),
-        )
-
-    private suspend fun recordInitial(
-        sessions: SessionManager,
-        conversation: ConversationId,
-        multipleAuthors: Boolean,
-    ): RecordedTurn =
+    private suspend fun record(vararg messages: SessionMessage): RecordedTurn =
         sessions.recordIncomingMessages(
             conversation,
             false,
             { emptyList() },
-            listOf(message("m1", "alice"), message("m2", if (multipleAuthors) "bob" else "alice")),
+            messages.toList(),
             emptyList(),
             sessions.resolveProjectContext(conversation),
         )
 
-    private fun agent(
-        config: AgentConfig,
-        koog: KoogConfig,
-        store: FilesystemConversationStateStore,
-        tools: AgentToolCatalog,
-        registry: McpServersRegistry,
+    private fun createAgent(
+        executor: QueuedPromptExecutor,
+        factory: ToolCatalogFactory,
         turn: RecordedTurn,
         inbox: AgentInbox,
     ) =
         SidekickAgent(
             config,
-            koog,
+            modelConfig(turn.context, executor),
             SystemPromptBuilder(config, ChatPlatform.SLACK),
             TurnPromptBuilder(
                 config,
@@ -283,14 +265,13 @@ class SidekickAgentSteeringTest {
                     SkillCatalog(listOf(Skill("review", "Review instructions", dir, true, true)))
                 ),
             ),
-            tools,
-            registry,
+            factory,
             ConversationStateChatHistoryProvider(store),
             TurnCheckpointPersistence(store),
             WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
             context = turn.context,
             inbox = inbox,
-            output = mock(OutputChannel::class.java),
+            output = StubChatAdapter().output,
         )
 
     private fun modelConfig(ctx: TurnContext, executor: QueuedPromptExecutor): KoogConfig {
@@ -305,21 +286,13 @@ class SidekickAgentSteeringTest {
         return config
     }
 
-    private fun message(
-        id: String,
-        author: String,
-        withAttachmentAndSkill: Boolean = false,
-        text: String = "request $id",
-    ) =
+    private fun message(id: String, author: String, text: String = "request $id") =
         SessionMessage(
             id,
             SessionMessageRole.USER,
             MessageAuthor(author, author),
             text,
             createdAtMs = id.drop(1).toLong(),
-            fileIds = if (withAttachmentAndSkill) listOf("f3") else emptyList(),
-            explicitSkillInvocation =
-                if (withAttachmentAndSkill) ExplicitSkillInvocation("review") else null,
         )
 
     private fun file() =
@@ -339,30 +312,46 @@ class SidekickAgentSteeringTest {
             metaInfo = ResponseMetaInfo.Empty,
         )
 
-    private class ContextTools(
-        private val targets: MutableList<Pair<String, List<String>>>,
-        private val onInspected: () -> Unit = {},
-    ) : AgentToolCatalog {
-        override suspend fun bindOrchestrator(context: ToolExecutionContext) = bind(context)
+    class StopCase(
+        val onModelResponse: (RecordingAgentInbox) -> Unit,
+        val onToolInspected: (RecordingAgentInbox) -> Unit,
+        val expectedTargets: List<Pair<String, List<String>>>,
+        val expectedToolCalls: Int,
+    )
 
-        override suspend fun bindDelegate(context: ToolExecutionContext) = bind(context)
+    companion object {
+        @JvmStatic
+        fun stopCases() =
+            listOf(
+                Named.of(
+                    "Stop before the tool batch",
+                    StopCase(
+                        onModelResponse = RecordingAgentInbox::requestStop,
+                        onToolInspected = {},
+                        expectedTargets = emptyList(),
+                        expectedToolCalls = 0,
+                    ),
+                ),
+                Named.of(
+                    "Stop during the tool batch",
+                    StopCase(
+                        onModelResponse = {},
+                        onToolInspected = RecordingAgentInbox::requestStop,
+                        expectedTargets = listOf("m2" to emptyList(), "m2" to emptyList()),
+                        expectedToolCalls = 2,
+                    ),
+                ),
+            )
 
-        private fun bind(context: ToolExecutionContext) = ToolRegistry {
-            tool(InspectTool(context.turn, targets, onInspected))
-        }
-    }
-
-    private class InspectTool(
-        private val ctx: TurnContext,
-        private val targets: MutableList<Pair<String, List<String>>>,
-        private val onInspected: () -> Unit,
-    ) : SimpleTool<InspectTool.Args>(typeToken<Args>(), "inspect", "Inspect the current input") {
-        @Serializable class Args
-
-        override suspend fun execute(args: Args): String {
-            targets += ctx.lastMessageId to ctx.sessionFiles.map { it.id }
-            onInspected()
-            return "inspected"
-        }
+        @JvmStatic
+        fun steeringCases() =
+            listOf(
+                Arguments.of(
+                    Named.of("one initial author", "alice"),
+                    MessageAuthor("alice", "alice"),
+                    1,
+                ),
+                Arguments.of(Named.of("multiple initial authors", "bob"), null, 0),
+            )
     }
 }

@@ -1,13 +1,12 @@
 package com.github.uncomplexco.sidekick.testing
 
 import ai.koog.agents.core.tools.ToolRegistry
+import com.github.uncomplexco.sidekick.application.agent.AgentInbox
 import com.github.uncomplexco.sidekick.application.agent.KoogConfig
-import com.github.uncomplexco.sidekick.application.agent.koog.ConnectedMcpServer
-import com.github.uncomplexco.sidekick.application.agent.koog.McpServersRegistry
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
-import com.github.uncomplexco.sidekick.application.conversation.ConversationId
-import java.nio.file.Path
+import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 
 fun testKoogConfig() =
     KoogConfig(
@@ -27,16 +26,30 @@ fun testKoogConfig() =
         maxAgentIterations = 10,
     )
 
-object EmptyAgentToolCatalog : AgentToolCatalog {
+val EmptyToolCatalogFactory = ToolCatalogFactory { _, _ -> EmptyToolCatalog }
+
+private object EmptyToolCatalog : ToolCatalog {
     override suspend fun bindOrchestrator(context: ToolExecutionContext) = ToolRegistry {}
 
     override suspend fun bindDelegate(context: ToolExecutionContext) = ToolRegistry {}
+
+    override suspend fun close() = Unit
 }
 
-object EmptyMcpServersRegistry : McpServersRegistry {
-    override suspend fun connect(
-        conversationId: ConversationId,
-        userId: String?,
-        workRoot: Path,
-    ): List<ConnectedMcpServer> = emptyList()
+class RecordingAgentInbox(private val onDrain: suspend () -> RecordedTurn? = { null }) :
+    AgentInbox {
+    private var stopped = false
+    var drainCount = 0
+        private set
+
+    fun requestStop() {
+        stopped = true
+    }
+
+    override fun stopRequested() = stopped
+
+    override suspend fun drain(): RecordedTurn? {
+        drainCount++
+        return onDrain()
+    }
 }

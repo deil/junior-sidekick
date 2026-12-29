@@ -1,13 +1,10 @@
 package com.github.uncomplexco.sidekick.application.agent.koog
 
-import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
 import com.github.uncomplexco.sidekick.adapters.files.FilesystemConversationStateStore
 import com.github.uncomplexco.sidekick.adapters.files.LocalWorkspaceFilesystem
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
-import com.github.uncomplexco.sidekick.application.agent.KoogConfig
-import com.github.uncomplexco.sidekick.application.agent.tools.AgentToolCatalog
+import com.github.uncomplexco.sidekick.application.agent.tools.ToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.chat.ChatPlatform
-import com.github.uncomplexco.sidekick.application.chat.OutputChannel
 import com.github.uncomplexco.sidekick.application.context.ProjectContexts
 import com.github.uncomplexco.sidekick.application.context.SessionContextCompactor
 import com.github.uncomplexco.sidekick.application.context.SystemPromptBuilder
@@ -17,32 +14,74 @@ import com.github.uncomplexco.sidekick.application.conversation.MessageAuthor
 import com.github.uncomplexco.sidekick.application.conversation.SessionManager
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessage
 import com.github.uncomplexco.sidekick.application.conversation.SessionMessageRole
+import com.github.uncomplexco.sidekick.application.turn.RecordedTurn
 import com.github.uncomplexco.sidekick.application.turn.checkpoints.TurnCheckpointPersistence
 import com.github.uncomplexco.sidekick.ports.filesystem.WorkspaceFilesystemFactory
+import com.github.uncomplexco.sidekick.testing.RecordingToolCatalog
+import com.github.uncomplexco.sidekick.testing.RecordingToolCatalogFactory
+import com.github.uncomplexco.sidekick.testing.StubChatAdapter
 import com.github.uncomplexco.sidekick.testing.StubSkillsCatalog
+import com.github.uncomplexco.sidekick.testing.testKoogConfig
 import com.github.uncomplexco.sidekick.testing.virtualPathsFactory
 import java.nio.file.Path
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Named
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mockito.mock
-import org.mockito.Mockito.verify
-import org.mockito.Mockito.`when`
+import org.junit.jupiter.params.provider.Arguments
+import org.junit.jupiter.params.provider.MethodSource
 
 class SidekickAgentIdentityTest {
     @TempDir lateinit var dir: Path
 
-    @ParameterizedTest
-    @ValueSource(booleans = [false, true])
-    fun `mcp connection uses sole author identity or null for multiple authors`(
-        multipleAuthors: Boolean
+    private val config by lazy {
+        AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString())
+    }
+    private val store by lazy { FilesystemConversationStateStore(config, ChatPlatform.SLACK) }
+
+    @ParameterizedTest(name = "{displayName}: {0}")
+    @MethodSource("initialBatches")
+    fun `resolves requester from the initial batch and propagates catalog creation failure`(
+        secondAuthor: String,
+        requester: MessageAuthor?,
     ) = runBlocking {
         // Arrange
-        val config = AgentConfig("Sidekick", dir.resolve("state").toString(), dir.toString())
-        val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
+        val turn = recordInitial(secondAuthor)
+        val unavailable = IllegalStateException("Tool catalog unavailable")
+        val factory = RecordingToolCatalogFactory { throw unavailable }
+        val agent = agent(turn, factory)
+
+        // Act
+        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
+
+        // Assert
+        assertSame(unavailable, failure)
+        val creation = factory.creations.single()
+        assertSame(turn.context.conversation, creation.conversation)
+        assertEquals(requester, creation.requester)
+    }
+
+    @Test
+    fun `closes the catalog once and propagates a tool binding failure`() = runBlocking {
+        // Arrange
+        val turn = recordInitial("alice")
+        val bindingFailure = IllegalStateException("Tool binding failed")
+        val catalog = RecordingToolCatalog { throw bindingFailure }
+        val agent = agent(turn, RecordingToolCatalogFactory { catalog })
+
+        // Act
+        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
+
+        // Assert
+        assertSame(bindingFailure, failure)
+        assertEquals(1, catalog.closeCount)
+    }
+
+    private suspend fun recordInitial(secondAuthor: String): RecordedTurn {
         val sessions =
             SessionManager(
                 store,
@@ -51,53 +90,30 @@ class SidekickAgentIdentityTest {
                 ProjectContexts(),
             )
         val conversationId = ConversationId("C123", "thread")
-        val turn =
-            sessions.recordIncomingMessages(
-                conversationId,
-                false,
-                { emptyList() },
-                listOf(
-                    message("m1", "alice"),
-                    message("m2", if (multipleAuthors) "bob" else "alice"),
-                ),
-                emptyList(),
-                sessions.resolveProjectContext(conversationId),
-            )
-        val registry = mock(McpServersRegistry::class.java)
-        val identity = if (multipleAuthors) null else "alice"
-        val unavailable = IllegalStateException("MCP unavailable")
-        `when`(
-                registry.connect(
-                    conversationId,
-                    identity,
-                    turn.context.conversation.virtualPaths.workRoot,
-                )
-            )
-            .thenThrow(unavailable)
-        val agent =
-            SidekickAgent(
-                config,
-                mock(KoogConfig::class.java),
-                SystemPromptBuilder(config, ChatPlatform.SLACK),
-                TurnPromptBuilder(config, StubSkillsCatalog()),
-                mock(AgentToolCatalog::class.java),
-                registry,
-                mock(ChatHistoryProvider::class.java),
-                TurnCheckpointPersistence(store),
-                WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
-                context = turn.context,
-                inbox = { null },
-                output = mock(OutputChannel::class.java),
-            )
-
-        // Act
-        val failure = assertFailsWith<IllegalStateException> { agent.run(turn.input) }
-
-        // Assert
-        assertSame(unavailable, failure)
-        verify(registry)
-            .connect(conversationId, identity, turn.context.conversation.virtualPaths.workRoot)
+        return sessions.recordIncomingMessages(
+            conversationId,
+            false,
+            { emptyList() },
+            listOf(message("m1", "alice"), message("m2", secondAuthor)),
+            emptyList(),
+            sessions.resolveProjectContext(conversationId),
+        )
     }
+
+    private fun agent(turn: RecordedTurn, factory: ToolCatalogFactory) =
+        SidekickAgent(
+            config,
+            testKoogConfig(),
+            SystemPromptBuilder(config, ChatPlatform.SLACK),
+            TurnPromptBuilder(config, StubSkillsCatalog()),
+            factory,
+            ConversationStateChatHistoryProvider(store),
+            TurnCheckpointPersistence(store),
+            WorkspaceFilesystemFactory(::LocalWorkspaceFilesystem),
+            context = turn.context,
+            inbox = { null },
+            output = StubChatAdapter().output,
+        )
 
     private fun message(id: String, author: String) =
         SessionMessage(
@@ -107,4 +123,13 @@ class SidekickAgentIdentityTest {
             text = "request $id",
             createdAtMs = 1,
         )
+
+    companion object {
+        @JvmStatic
+        fun initialBatches() =
+            listOf(
+                Arguments.of(Named.of("one author", "alice"), MessageAuthor("alice", "alice")),
+                Arguments.of(Named.of("multiple authors", "bob"), null),
+            )
+    }
 }

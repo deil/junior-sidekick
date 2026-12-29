@@ -15,7 +15,6 @@ import com.github.uncomplexco.sidekick.adapters.spring.SandboxExecutorFactory
 import com.github.uncomplexco.sidekick.application.agent.AgentConfig
 import com.github.uncomplexco.sidekick.application.agent.AgentResponse
 import com.github.uncomplexco.sidekick.application.agent.AgentRunResult
-import com.github.uncomplexco.sidekick.application.agent.koog.ConnectedMcpServer
 import com.github.uncomplexco.sidekick.application.agent.koog.RunId
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolExecutionContext
 import com.github.uncomplexco.sidekick.application.agent.tools.ToolRegistration
@@ -40,10 +39,12 @@ import com.github.uncomplexco.sidekick.application.conversation.ConversationId
 import com.github.uncomplexco.sidekick.application.runtime.SharedContext
 import com.github.uncomplexco.sidekick.application.stats.AgentUsageStats
 import com.github.uncomplexco.sidekick.application.stats.WeeklyStatsService
-import com.github.uncomplexco.sidekick.application.tools.DefaultAgentToolCatalog
+import com.github.uncomplexco.sidekick.application.tools.DefaultToolCatalogFactory
 import com.github.uncomplexco.sidekick.application.tools.bash.BashToolConfig
+import com.github.uncomplexco.sidekick.application.tools.mcp.ConnectedMcpServer
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpAuthTools
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpOAuthService
+import com.github.uncomplexco.sidekick.application.tools.mcp.McpServersRegistry
 import com.github.uncomplexco.sidekick.application.tools.mcp.McpToolsConfig
 import com.github.uncomplexco.sidekick.application.tools.subagents.Subagent
 import com.github.uncomplexco.sidekick.application.tools.subagents.SubagentCatalog
@@ -67,13 +68,14 @@ class ToolCatalogFixture(
     bashEnabled: Boolean = true,
     providers: List<SidekickToolProvider> = emptyList(),
     mcp: McpToolsConfig = McpToolsConfig(),
+    mcpServersRegistry: McpServersRegistry = CatalogMcpRegistry(),
 ) {
     val runner = CatalogSubagentRunner()
     val config = AgentConfig("Test", root.resolve("state").toString(), root.toString())
     val taskPersistence = TaskPersistenceFixture(config)
     private val store = FilesystemConversationStateStore(config, ChatPlatform.SLACK)
-    val catalog =
-        DefaultAgentToolCatalog(
+    val catalogs =
+        DefaultToolCatalogFactory(
             SharedContext().apply { slackClient = Slack.getInstance().methods("unused") },
             config,
             StubSkillsCatalog(),
@@ -96,12 +98,12 @@ class ToolCatalogFixture(
             providers,
             InMemoryProjectsRepository(),
             taskPersistence.taskRecorder,
+            mcpServersRegistry,
         )
 
     fun execution(
         id: String = "parent",
         chat: CatalogChat = CatalogSlackChat(),
-        servers: List<ConnectedMcpServer> = emptyList(),
         headless: Boolean = false,
         conversationId: ConversationId = ConversationId("C123", "1.23"),
         chatChannelId: String = conversationId.channelId,
@@ -121,7 +123,6 @@ class ToolCatalogFixture(
                     conversationId,
                     paths,
                     ConversationHistory(emptyList(), emptyList(), false),
-                    servers,
                 ),
                 id,
                 "message-$id",
@@ -225,7 +226,8 @@ class CatalogOutput : TurnLifecycle, ResponseDelivery {
         PublishedMessage("reply", 1)
 }
 
-class CatalogSubagentRunner : SubagentRunner {
+class CatalogSubagentRunner(private val onRun: suspend (ToolRegistry) -> Unit = {}) :
+    SubagentRunner {
     val runIds = mutableListOf<RunId>()
     val registries = mutableListOf<ToolRegistry>()
 
@@ -240,14 +242,43 @@ class CatalogSubagentRunner : SubagentRunner {
     ): AgentRunResult<String> {
         runIds += runId
         registries += tools
+        onRun(tools)
         return AgentRunResult.Completed("Task completed", AgentUsageStats())
     }
 }
 
-class CatalogMcpServer(override val tools: List<ToolRegistration<Path>>) : ConnectedMcpServer {
-    override val id = "test"
+class CatalogMcpRegistry(private val discover: () -> List<ConnectedMcpServer> = { emptyList() }) :
+    McpServersRegistry {
+    data class Discovery(
+        val conversationId: ConversationId,
+        val userId: String?,
+        val workRoot: Path,
+    )
 
-    override suspend fun close() = Unit
+    val discoveries = mutableListOf<Discovery>()
+
+    override suspend fun connect(
+        conversationId: ConversationId,
+        userId: String?,
+        workRoot: Path,
+    ): List<ConnectedMcpServer> {
+        discoveries += Discovery(conversationId, userId, workRoot)
+        return discover()
+    }
+}
+
+class CatalogMcpServer(
+    override val tools: List<ToolRegistration<Path>>,
+    override val id: String = "test",
+    private val onClose: suspend () -> Unit = {},
+) : ConnectedMcpServer {
+    var closeCount = 0
+        private set
+
+    override suspend fun close() {
+        onClose()
+        closeCount++
+    }
 }
 
 class ContextProbeTool(name: String, private val value: String) :

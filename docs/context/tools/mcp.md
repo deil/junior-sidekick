@@ -58,7 +58,10 @@ agent.mcp.servers[0].env.GRAFANA_SERVICE_ACCOUNT_TOKEN=...
 
 ## Runtime
 
-MCP tools enter the global tool catalog through each connected server's registrations.
+Each turn owns its tool catalog and MCP connections, and closes the connections when it ends.
+Delegates borrow those connections and receive fresh tools for their own execution.
+A standalone API task owns a separate tool catalog.
+
 Tools default to `ORCHESTRATOR_ONLY`. Configure shared development tools centrally, per
 server or by original MCP tool name:
 
@@ -72,9 +75,6 @@ communication tools must remain orchestrator-only; development-system mutations 
 shared. Callers cannot override these classifications. Connection-status tools are shared;
 interactive connection/authentication tools are orchestrator-only.
 
-Connections remain turn-owned and are closed by Sidekick. Catalog binding creates new
-wrappers for each execution, using that execution's work root for large output files.
-
 Each MCP tool is exposed as a Koog tool named `${mcpServerId}__${toolName}`. The wrapper calls the original MCP tool name under the hood.
 
 Each configured MCP server also gets local helper tools:
@@ -83,7 +83,7 @@ Each configured MCP server also gets local helper tools:
 - `connect_mcp_<server.id>` – starts the connection flow for that server.
 
 MCP tool output up to 50,000 characters is returned directly to the model. Larger output is written unchanged to
-`/work/tmp/tool_<timestamp>_result.txt`; the model receives only the file path and a hint to continue with `Read`.
+`/work/tmp/tool_<timestamp>_result.txt` in the calling execution's workspace; the model receives only the file path and a hint to continue with `Read`.
 
 ## Workarounds
 
