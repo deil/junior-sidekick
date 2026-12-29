@@ -26,7 +26,7 @@ application { mainClass = "com.github.uncomplexco.sidekick.sandbox.service.Sandb
 
 kotlin {
     compilerOptions {
-        freeCompilerArgs.addAll("-Xjsr305=strict", "-Xannotation-default-target=param-property")
+        freeCompilerArgs.add("-Xjsr305=strict")
     }
 }
 
